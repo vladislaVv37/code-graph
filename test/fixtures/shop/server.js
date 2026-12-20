@@ -1,0 +1,6 @@
+const express = require("express")
+const { listItems, addItem } = require("./src/items")
+const app = express()
+app.get("/items", listItems)
+app.post("/items", addItem)
+app.listen(3000)

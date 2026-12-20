@@ -1,0 +1,298 @@
+import ts from "typescript"
+import { byCode } from "../graph/index.js"
+import type { EdgeKind, ExternalCall, GraphEdge, GraphNode, UnresolvedCalls } from "../model.js"
+import { isMissingImport, runsCodeOnLoad, type ImportLink } from "./imports.js"
+import {
+  importBindingOf, isExportList, isExportsTarget, isRequireCall, memberChain, outermost, skipOuter, type ImportBinding,
+  type NodeTable,
+} from "./nodes.js"
+import type { ProgramBundle } from "./program.js"
+import { isPackageSpecifier, isUnlinkedTarget, type Resolver } from "./resolve.js"
+import type { ScannedFile } from "./scan.js"
+import { accessedName, dispatchTargets, isBuiltinMethodName, MAX_NAME_MATCH_CANDIDATES, memberCandidates } from "./unsure.js"
+
+export interface EdgeResult {
+  edges: GraphEdge[]
+  unresolved: UnresolvedCalls[]
+  counters: { dynamicCalls: number; unresolvedMemberCalls: number; unlinkedReferences: number }
+}
+
+/** Members of Function.prototype that call or hand on the function they are taken from. */
+const FUNCTION_MEMBERS = new Set(["call", "apply", "bind"])
+
+const isLiteralKey = (e: ts.Expression): e is ts.StringLiteralLike | ts.NumericLiteral =>
+  ts.isStringLiteralLike(e) || ts.isNumericLiteral(e)
+
+/** The name, label or key that a node introduces (`function f`, `{ f: … }`, `f:` label), as opposed to a value it reads. */
+function isNameOf(parent: ts.Node, n: ts.Node): boolean {
+  const p = parent as { name?: ts.Node; propertyName?: ts.Node; label?: ts.Node }
+  return p.name === n || p.propertyName === n || p.label === n
+}
+
+const isAssignment = (p: ts.Node): p is ts.BinaryExpression =>
+  ts.isBinaryExpression(p) && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+
+/** True when an identifier or property access reads a value that a `ref` edge may stand for. */
+function isValueReference(n: ts.Identifier | ts.PropertyAccessExpression): boolean {
+  if (isNameOf(n.parent, n) || ts.isQualifiedName(n.parent)) return false
+  const top = outermost(n)
+  const p = top.parent
+  if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === top) return false        // the callee: a call
+  if (ts.isTaggedTemplateExpression(p) && p.tag === top) return false
+  if ((ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p)) && p.tagName === top) return false
+  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === top) return false // the receiver
+  if (isAssignment(p) && p.left === top) return false                                               // written, not read
+  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && isExportsTarget(p.left)) return false // exports.f = f
+  if (ts.isExportAssignment(p)) return false                                                        // export default f
+  if (ts.isPropertyAssignment(p) && p.initializer === top && ts.isObjectLiteralExpression(p.parent) && isExportList(p.parent)) return false
+  // the binding of a require: `const h = require("./x").h`
+  if (ts.isVariableDeclaration(p) && p.initializer === top && ts.isPropertyAccessExpression(n)) {
+    const chain = memberChain(n)
+    if (chain && isRequireCall(chain.root)) return false
+  }
+  return true
+}
+
+/** Destructuring assignment target: `({ a } = obj)`. */
+function isAssignedPattern(lit: ts.ObjectLiteralExpression): boolean {
+  const top = outermost(lit)
+  return ts.isBinaryExpression(top.parent) && top.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && top.parent.left === top
+}
+
+/** JSX tag of a DOM element (`<div>`, `<my-el>`): not a project function. */
+const isIntrinsicTag = (tag: ts.JsxTagNameExpression): boolean =>
+  ts.isJsxNamespacedName(tag) || (ts.isIdentifier(tag) && (/^[a-z]/.test(tag.text) || tag.text.includes("-")))
+
+/**
+ * `call`, `ref` and `import` edges, sure and unsure, and the
+ * name-only calls that gave no edge (`Graph.unresolved`); one traversal per file.
+ * Also sets `externalCalls` and `dynamicCalls` of every node in the table.
+ * A call, `new`, JSX element or tagged template is classified in this order: it resolves to nodes → sure edges, plus
+ * `dispatch` edges to the overrides of the target; its declarations are members without a node (interface members,
+ * abstract methods) with implementations in project classes → `dispatch` edges; its root is bound to an import of a
+ * project file that was not found → nothing, counted nowhere; `f.call/apply/bind(…)` on a project function f →
+ * `call` (bind: `ref`) edges to f; its root is bound to an import of a package → external call; a called identifier
+ * declared only outside the project (standard library, installed types) → external call of "<global>"; its target
+ * holds a value made by project code (isUnlinkedTarget) → unlinked reference; a method call without a symbol → name
+ * match (`name-match` edges, or an unresolved member call); anything else → nothing.
+ * `imports` give an `import` edge between module nodes when the imported file runs code on load, itself or through
+ * the files it loads when it is loaded: by an import or export declaration, or by a `require(…)` or `import(…)` of
+ * `importCalls` (collectImports) that belongs to its module node.
+ */
+export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: Resolver, files: ScannedFile[],
+  imports: ImportLink[], importCalls: ReadonlyMap<ImportLink, readonly ts.CallExpression[]>): EdgeResult {
+  const { checker } = bundle
+  const projectFiles = new Set(files.map((f) => bundle.sourceFile(f.path)))
+  const edges = new Map<string, { edge: GraphEdge; lines: Set<number> }>()
+  const externals = new Map<GraphNode, Map<string, ExternalCall>>()
+  const dynamic = new Map<GraphNode, number>()
+  const dropped = new Map<string, { record: UnresolvedCalls; sites: Map<string, UnresolvedCalls["sites"][number]> }>()
+  const counters = { dynamicCalls: 0, unresolvedMemberCalls: 0, unlinkedReferences: 0 }
+  let members: Map<string, GraphNode[]> | undefined
+
+  /** The import or `require(…)` the root of `a.b.c` is bound to. */
+  const rootBinding = (chain: NonNullable<ReturnType<typeof memberChain>>): ImportBinding | undefined => {
+    if (ts.isIdentifier(chain.root)) return importBindingOf(chain.root, checker)
+    const arg = chain.root.arguments[0]
+    return { specifier: arg && ts.isStringLiteralLike(arg) ? arg : undefined, path: [] }
+  }
+
+  const externalOf = (callee: ts.Expression): Omit<ExternalCall, "count"> | undefined => {
+    const chain = memberChain(callee)
+    const binding = chain && rootBinding(chain)
+    if (!chain || !binding?.specifier || !isPackageSpecifier(binding.specifier, bundle, projectFiles)) return undefined
+    return { module: binding.specifier.text, name: [...binding.path, ...chain.members].join(".") || "default" }
+  }
+
+  /** The root of the callee is bound to an import of a project file that was not found. */
+  const throughMissingImport = (callee: ts.Expression): boolean => {
+    const chain = memberChain(callee)
+    const specifier = chain && rootBinding(chain)?.specifier
+    return specifier !== undefined && isMissingImport(specifier, bundle)
+  }
+
+  const outsideProject = (d: ts.Declaration) => !projectFiles.has(d.getSourceFile())
+
+  /** A global declared only outside the project: the standard library or installed type packages. */
+  const isExternalGlobal = (id: ts.Identifier): boolean => {
+    const declarations = checker.getSymbolAtLocation(id)?.declarations ?? []
+    return declarations.length > 0 && declarations.every(outsideProject)
+  }
+
+  const lineOf = (n: ts.Node) => {
+    const sf = n.getSourceFile()
+    return sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+  }
+
+  /** One edge per (from, to, kind, certainty); an unsure edge has a reason, and `dispatch` wins over `name-match`. */
+  const addEdge = (from: GraphNode, to: GraphNode, kind: EdgeKind, line: number, reason?: GraphEdge["reason"]): void => {
+    const certainty = reason ? "unsure" : "sure"
+    const key = `${from.id}\n${to.id}\n${kind}\n${certainty}`
+    let entry = edges.get(key)
+    if (!entry) {
+      entry = { edge: { from: from.id, to: to.id, kind, certainty, ...(reason ? { reason } : {}), lines: [] }, lines: new Set() }
+      edges.set(key, entry)
+    } else if (reason === "dispatch") entry.edge.reason = reason
+    entry.lines.add(line)
+  }
+
+  const addExternal = (from: GraphNode, call: Omit<ExternalCall, "count">): void => {
+    let calls = externals.get(from)
+    if (!calls) externals.set(from, (calls = new Map()))
+    const key = `${call.module}\n${call.name}`
+    const existing = calls.get(key)
+    if (existing) existing.count++
+    else calls.set(key, { ...call, count: 1 })
+  }
+
+  const addDynamic = (site: ts.Node): void => {
+    const from = table.enclosing(site)
+    dynamic.set(from, (dynamic.get(from) ?? 0) + 1)
+    counters.dynamicCalls++
+  }
+
+  /** A name-only method call `x.name()`: unsure `name-match` edges, or a dropped call that is counted. */
+  const onNameMatch = (from: GraphNode, name: string, line: number): void => {
+    members ??= memberCandidates(table, bundle)
+    const candidates = members.get(name) ?? []
+    const builtin = candidates.length > 0 && isBuiltinMethodName(name, bundle)
+    if (candidates.length > 0 && !builtin && candidates.length <= MAX_NAME_MATCH_CANDIDATES) {
+      for (const to of candidates) addEdge(from, to, "call", line, "name-match")
+      return
+    }
+    counters.unresolvedMemberCalls++
+    if (candidates.length === 0) return
+    let entry = dropped.get(name)
+    if (!entry) {
+      const record: UnresolvedCalls = {
+        name, reason: builtin ? "builtin-name" : "too-many-candidates", candidates: candidates.map((c) => c.id), sites: [],
+      }
+      dropped.set(name, (entry = { record, sites: new Map() }))
+    }
+    entry.sites.set(`${from.id}\n${line}`, { from: from.id, line })
+  }
+
+  /** A call, `new`, JSX element or tagged template whose target is `callee`. */
+  const onCallSite = (site: ts.Node, callee: ts.Expression, isMethodCall: boolean): void => {
+    const from = table.enclosing(site)
+    const marker = ts.isPropertyAccessExpression(callee) ? callee.name : ts.isElementAccessExpression(callee) ? callee.argumentExpression : callee
+    const line = lineOf(marker)
+    const resolution = resolver.resolve(callee)
+    const throughSuper = (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+      && skipOuter(callee.expression).kind === ts.SyntaxKind.SuperKeyword
+    const dispatch = throughSuper ? []
+      : dispatchTargets(resolution.declarations, bundle, table).filter((n) => !resolution.targets.includes(n))
+    if (resolution.targets.length > 0 || dispatch.length > 0) {
+      for (const to of resolution.targets) addEdge(from, to, "call", line)
+      for (const to of dispatch) addEdge(from, to, "call", line, "dispatch")
+      return
+    }
+    // a call through an import that was not found gives nothing and is counted nowhere
+    if (throughMissingImport(callee)) return
+    // `f.call(…)`, `f.apply(…)` call the project function f, `f.bind(…)` hands it on as a value
+    if (ts.isCallExpression(site) && ts.isPropertyAccessExpression(callee) && FUNCTION_MEMBERS.has(callee.name.text)
+      && resolution.declarations.every(outsideProject)) {
+      const receiver = resolver.resolve(callee.expression).targets
+      if (receiver.length > 0) {
+        const kind = callee.name.text === "bind" ? "ref" : "call"
+        for (const to of receiver) addEdge(from, to, kind, line)
+        return
+      }
+    }
+    const external = externalOf(callee)
+    if (external) addExternal(from, external)
+    else if ((ts.isCallExpression(site) || ts.isNewExpression(site)) && ts.isIdentifier(callee) && isExternalGlobal(callee)) {
+      addExternal(from, { module: "<global>", name: callee.text })
+    }
+    else if (isUnlinkedTarget(resolution.declarations, bundle, projectFiles)) counters.unlinkedReferences++
+    else if (isMethodCall && resolution.declarations.length === 0) onNameMatch(from, accessedName(callee) ?? "", line)
+  }
+
+  const onCall = (call: ts.CallExpression): void => {
+    const callee = skipOuter(call.expression)
+    const arg = call.arguments[0]
+    const literalArg = arg !== undefined && ts.isStringLiteralLike(arg)
+    if (callee.kind === ts.SyntaxKind.ImportKeyword || isRequireCall(call)) {
+      if (!literalArg) addDynamic(call)
+      return
+    }
+    if ((ts.isIdentifier(callee) && callee.text === "eval")
+      || (ts.isElementAccessExpression(callee) && !isLiteralKey(skipOuter(callee.argumentExpression)))) {
+      addDynamic(call)
+      return
+    }
+    onCallSite(call, callee, ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+  }
+
+  const onNew = (expr: ts.NewExpression): void => {
+    const callee = skipOuter(expr.expression)
+    if (ts.isIdentifier(callee) && callee.text === "Function") addDynamic(expr)
+    else onCallSite(expr, callee, false)
+  }
+
+  const onReference = (n: ts.Identifier | ts.PropertyAccessExpression | ts.ShorthandPropertyAssignment): void => {
+    const targets = resolver.resolve(n).targets
+    if (targets.length === 0) return
+    const from = table.enclosing(n)
+    for (const to of targets) addEdge(from, to, "ref", lineOf(n))
+  }
+
+  const visit = (n: ts.Node): void => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isImportEqualsDeclaration(n)
+      || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return
+    if (ts.isModuleDeclaration(n) && (ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Ambient)) return
+    if (ts.isExpressionWithTypeArguments(n)) {
+      // `class A extends B`: B is a value; `implements I` and `interface I extends J` are types
+      const clause = n.parent
+      if (ts.isHeritageClause(clause) && clause.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(clause.parent)) visit(n.expression)
+      return
+    }
+    if (ts.isTypeNode(n)) return
+    if (ts.isCallExpression(n)) onCall(n)
+    else if (ts.isNewExpression(n)) onNew(n)
+    else if (ts.isTaggedTemplateExpression(n)) onCallSite(n, skipOuter(n.tag), ts.isPropertyAccessExpression(skipOuter(n.tag)))
+    else if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      if (!isIntrinsicTag(n.tagName)) onCallSite(n, n.tagName as ts.Identifier | ts.ThisExpression | ts.PropertyAccessExpression, false)
+    } else if (ts.isShorthandPropertyAssignment(n)) {
+      if (!isExportList(n.parent) && !isAssignedPattern(n.parent)) onReference(n)
+    } else if ((ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && isValueReference(n)) onReference(n)
+    ts.forEachChild(n, visit)
+  }
+
+  for (const file of files) ts.forEachChild(bundle.sourceFile(file.path), visit)
+
+  const live = imports.filter((link) => !link.typeOnly && link.from !== link.to)
+  const runs = new Set<string>()
+  for (const to of new Set(live.map((link) => link.to))) if (runsCodeOnLoad(bundle.sourceFile(to), table)) runs.add(to)
+  // a `require(…)` or `import(…)` inside a named function does not run when its file is loaded
+  const loadsOnLoad = live.filter((link) => {
+    const sites = importCalls.get(link)
+    return sites === undefined || sites.some((call) => table.enclosing(call) === table.moduleOf(link.from))
+  })
+  // a file that only imports runs the code of what it loads; to a fixed point, so that a cycle of imports ends
+  for (let changed = true; changed;) {
+    changed = false
+    for (const link of loadsOnLoad) {
+      if (runs.has(link.to) && !runs.has(link.from)) {
+        runs.add(link.from)
+        changed = true
+      }
+    }
+  }
+  for (const link of live) {
+    if (runs.has(link.to)) addEdge(table.moduleOf(link.from), table.moduleOf(link.to), "import", link.line)
+  }
+
+  for (const node of table.nodes) {
+    node.dynamicCalls = dynamic.get(node) ?? 0
+    node.externalCalls = [...(externals.get(node)?.values() ?? [])]
+      .sort((a, b) => byCode(a.module, b.module) || byCode(a.name, b.name))
+  }
+  const list = [...edges.values()].map(({ edge, lines }) => ({ ...edge, lines: [...lines].sort((a, b) => a - b) }))
+    .sort((a, b) => byCode(a.from, b.from) || byCode(a.to, b.to) || byCode(a.kind, b.kind) || byCode(a.certainty, b.certainty))
+  const unresolved = [...dropped.values()].map(({ record, sites }) => ({
+    ...record,
+    sites: [...sites.values()].sort((a, b) => byCode(a.from, b.from) || a.line - b.line),
+  })).sort((a, b) => byCode(a.name, b.name))
+  return { edges: list, unresolved, counters }
+}

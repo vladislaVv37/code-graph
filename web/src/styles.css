@@ -1,0 +1,379 @@
+/* The look of the web app. Every value that sets the look is a variable here. */
+:root {
+  --paper: #1C2A44;
+  --paper-deep: #152036;
+  --paper-lift: #253759;
+  --line: #7C9BD0;
+  --line-grid: rgb(124 155 208 / 12%);
+  --line-frame: rgb(124 155 208 / 60%);
+  --line-button: rgb(124 155 208 / 50%);
+  --ink: #EAF0FA;
+  --ink-soft: #A9B8D4;
+  --mark: #FF6A55;
+  --signal: #FFC857;
+
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --size-small: 12px;
+  --size-base: 13px;
+  --size-summary: 15px;
+  --size-title: 18px;
+
+  --header-height: 48px;
+  --summary-height: 56px;
+  --panel-width: 440px;
+  --radius: 3px;
+  --dim: 0.15;
+  --dim-map: 0.3;             /* in the map a node this faint would vanish */
+
+  /* React Flow */
+  --xy-background-color: var(--paper);
+  --xy-background-pattern-color: var(--line-grid);
+  --xy-edge-stroke: var(--line);
+  --xy-edge-stroke-width: 1.25;
+  --xy-attribution-background-color: transparent;
+  --xy-minimap-background-color: var(--paper-deep);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--paper-deep) 65%, transparent);  /* shades what is outside the view */
+  --xy-minimap-mask-stroke-color: var(--line);
+  --xy-minimap-node-background-color: var(--line);
+  --xy-minimap-node-stroke-color: transparent;
+
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: var(--size-base) / 1.4 var(--sans);
+}
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+.app {
+  display: grid;
+  grid-template-rows: var(--header-height) var(--summary-height) minmax(0, 1fr);
+  height: 100%;
+  min-width: 1100px;
+}
+.notice { margin: 0; padding: 16px 20px; color: var(--ink-soft); }
+
+/* Header */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  background: var(--paper-deep);
+  border-bottom: 1px solid var(--line-button);
+}
+.search-box { position: relative; flex: none; }
+.search {
+  width: 320px;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--paper);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+}
+.search::placeholder { color: var(--ink-soft); opacity: 1; }
+.search:hover { border-color: var(--line); }
+
+/* The hits of the search, under the field. The one with the mark has the lifted body and an outline; the pointer only lifts. */
+.search-list {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--paper-deep);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+}
+.search-hit, .search-empty { display: flex; align-items: baseline; gap: 12px; padding: 6px 12px; }
+.search-hit { cursor: pointer; }
+.search-hit:hover { background: var(--paper-lift); }
+.search-hit[aria-selected="true"] { background: var(--paper-lift); outline: 1px solid var(--ink); outline-offset: -1px; }
+.search-empty { color: var(--ink-soft); }
+.hit-label, .hit-place {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+}
+.hit-label { flex: 0 1 auto; max-width: 60%; font-size: var(--size-base); }
+.hit-place { flex: 1 1 0; color: var(--ink-soft); font-size: var(--size-small); }
+.hit-kind { flex: none; margin-left: auto; color: var(--ink-soft); font-size: var(--size-small); }
+
+.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.crumb { padding: 4px 6px; border-radius: var(--radius); }
+button.crumb { background: none; border: 0; cursor: pointer; }
+button.crumb:hover { background: var(--paper-lift); }
+.crumb-separator { color: var(--ink-soft); }
+.crumb-beam { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.node-count { margin-left: auto; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.header-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+
+/* The index health badge and the list of its warnings, under it at the right edge */
+.health { position: relative; }
+.health-badge { min-width: 44px; font-variant-numeric: tabular-nums; }
+.health-list {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 360px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 10px 14px;
+  background: var(--paper-deep);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+}
+.health-heading, .health-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin: 0; padding: 3px 0; }
+.health-count { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.health-imports { margin: 0 0 6px; padding: 0 0 0 12px; list-style: none; }
+.health-imports li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.health-counts { margin: 0; }
+.health-row dt { color: var(--ink-soft); }
+
+/* Summary strip: the same height with and without a selection */
+.strip {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  background: var(--paper-deep);
+  border-bottom: 1px solid var(--line-button);
+  overflow: hidden;
+}
+.hint { margin: 0; color: var(--ink-soft); }
+
+/* The summary of a selection, in the strip */
+.summary { display: flex; align-items: center; gap: 24px; width: 100%; min-width: 0; }
+.summary-name {
+  min-width: 72px;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 600 var(--size-summary) / 1.35 var(--mono);
+}
+.summary-lines { display: grid; gap: 2px; min-width: 0; }
+.summary-line { display: flex; align-items: baseline; gap: 20px; margin: 0; overflow: hidden; white-space: nowrap; color: var(--ink-soft); }
+.summary-line strong { color: var(--ink); font-size: var(--size-summary); font-weight: 600; }
+.summary-actions { display: flex; flex: none; gap: 8px; margin-left: auto; }
+
+.button {
+  padding: 5px 12px;
+  background: none;
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.button:hover:not(:disabled) { border-color: var(--line); }
+.button[aria-pressed="true"] { background: var(--paper-lift); border-color: var(--ink); }
+.button:disabled { color: var(--ink-soft); cursor: default; }
+
+/* The workspace: the canvas, and the code panel as its right column */
+.workspace { position: relative; display: flex; min-height: 0; }
+.canvas { position: relative; flex: 1 1 0; min-width: 0; }
+.workspace-alert {
+  position: absolute;
+  z-index: 10;
+  top: 12px;
+  left: 12px;
+  max-width: 560px;
+  padding: 8px 12px;
+  background: var(--paper-deep);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+  color: var(--ink);
+}
+/* A notice over the picture (a layout on its way, a layout that failed): top left, above the React Flow layer, on the
+   backing of the panels */
+.canvas-notice {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  background: var(--paper-deep);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+}
+/* Shown only once a layout has taken 0.3 s: visibility switches after the delay, with no fade and no movement */
+.layout-pending { visibility: hidden; animation: show-when-slow 0s 0.3s forwards; }
+@keyframes show-when-slow { to { visibility: visible; } }
+.react-flow__attribution { padding: 2px 6px; }
+.react-flow__attribution a { color: var(--ink-soft); font-size: 11px; }
+.react-flow__attribution a:hover { color: var(--ink); }
+/* The line is drawn inside the map's box, so that the box is exactly MAP_WIDTH x MAP_HEIGHT (viewport.ts) */
+.react-flow__minimap { outline: 1px solid var(--line-button); outline-offset: -1px; border-radius: var(--radius); overflow: hidden; }
+.react-flow__minimap-node.frame { fill: none; stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.react-flow__minimap-node.dim { opacity: var(--dim-map); }
+.react-flow__minimap-node.target { fill: var(--mark); }
+
+/* Nodes: the root element of every node has exactly the size of its box */
+.react-flow__node { cursor: pointer; }
+.react-flow__node-more { cursor: default; }
+.node { position: relative; color: var(--ink); }
+.node.dim { opacity: var(--dim); }
+.node .react-flow__handle {
+  width: 1px; height: 1px; min-width: 0; min-height: 0;
+  border: 0; background: none; opacity: 0; pointer-events: none;
+}
+.label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--size-base) / 1.35 var(--mono);
+}
+.row {
+  display: flex;
+  gap: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  font: var(--size-small) / 1.35 var(--mono);
+}
+.box {
+  height: 100%;
+  padding: 6px 12px;
+  background: var(--paper-lift);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.box.file, .folder-body { display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.entry-count { color: var(--signal); }
+
+.folder { display: flex; flex-direction: column; }
+.folder-tab {
+  flex: none;
+  width: 36px;
+  height: 5px;
+  margin-bottom: -1px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--paper-lift);
+}
+.folder-body { flex: 1; height: auto; border-top-left-radius: 0; }
+
+.frame {
+  border: 1px solid var(--line-frame);
+  border-radius: var(--radius);
+  background: none;
+}
+/* The title has the ground behind it, so that an edge that enters the frame passes behind the text, not through it */
+.frame-title { width: fit-content; max-width: calc(100% - 24px); margin: 6px 12px 0; background: var(--paper); color: var(--ink); }
+
+.box:hover, .folder:hover .folder-tab, .folder:hover .folder-body { border-color: var(--ink); }
+.frame:hover { border-color: var(--line); }
+
+.box.function { display: flex; align-items: center; padding: 0 12px; }
+.box.function.target { background: var(--mark); border-color: var(--mark); color: var(--paper-deep); font-weight: 600; }
+.warn { color: var(--ink); }
+.box.function.target .warn { color: inherit; }   /* on the filled mark the glyph takes the text colour */
+
+.pill {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 12px;
+  border-radius: 999px;
+}
+.pill.entry { border: 1px solid var(--signal); background: var(--paper-deep); }
+.entry-mark { color: var(--signal); }
+.pill.more { border: 1px dashed var(--line); color: var(--ink-soft); }
+.pill.more .label { font: var(--size-small) / 1.35 var(--sans); }
+.pill.more.opens { cursor: pointer; }
+.pill.more.opens:hover { border-color: var(--ink); color: var(--ink); }
+
+/* Edges */
+.react-flow__edge.unsure .react-flow__edge-path { stroke-dasharray: 5 4; }
+.react-flow__edge.dim { opacity: var(--dim); }
+.react-flow__edge-textbg { fill: var(--paper); }
+.react-flow__edge-text { fill: var(--ink-soft); font: var(--size-small) var(--mono); }
+
+/* The code panel */
+.code-panel {
+  flex: none;
+  width: var(--panel-width);
+  overflow-y: auto;
+  padding: 14px 20px 24px;
+  background: var(--paper-deep);
+  border-left: 1px solid var(--line-button);
+}
+.path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-soft);
+  font: var(--size-small) / 1.4 var(--mono);
+}
+.panel-head { display: flex; align-items: center; gap: 12px; }
+.panel-name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 600 var(--size-title) / 1.35 var(--mono);
+}
+.panel-close { flex: none; padding: 2px 9px; }
+.panel-place { margin: 6px 0 0; }
+.panel-signature { margin: 8px 0 0; font: var(--size-base) / 1.45 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+.panel-doc { margin: 6px 0 0; color: var(--ink-soft); }
+.panel-link { display: inline-block; margin-top: 10px; color: var(--ink); text-underline-offset: 3px; }
+.panel-link:hover { text-decoration-thickness: 2px; }
+.panel-stale { display: flex; align-items: center; gap: 12px; margin-top: 14px; color: var(--mark); font-weight: 600; }
+.panel-stale .button { color: var(--ink); font-weight: 400; }
+.panel-note { margin: 14px 0 0; color: var(--ink-soft); }
+.panel-section { margin-top: 18px; }
+.panel-heading { margin: 0 0 6px; font: 600 var(--size-base) / 1.4 var(--sans); }
+.panel-list { margin: 0; padding: 0; list-style: none; }
+.panel-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
+.panel-row.path { display: block; }
+.name-button {
+  flex: none;
+  max-width: 60%;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  font: var(--size-base) / 1.4 var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.name-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.external-module { flex: none; max-width: 40%; }
+.code-name { flex: none; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: var(--size-base) / 1.4 var(--mono); }
+.panel-count { flex: none; margin-left: auto; color: var(--ink-soft); font-size: var(--size-small); }
+
+/* The code, with a small highlight theme of the palette, not a stock theme */
+.code {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: var(--paper);
+  border: 1px solid var(--line-button);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font: var(--size-base) / 1.55 var(--mono);
+  font-variant-ligatures: none;     /* the code as it is typed: "=>" stays two characters */
+  tab-size: 4;
+}
+.code code { font: inherit; }
+.hljs-keyword, .hljs-literal { color: var(--line); }
+.hljs-string, .hljs-regexp { color: var(--signal); }
+.hljs-comment, .hljs-doctag { color: var(--ink-soft); }

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.tmp/
+test-results/
+playwright-report/
+*.tgz
+# the file the README example of `index --out` writes
+/shop-graph.json
