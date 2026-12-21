@@ -1,7 +1,8 @@
 import type {
   BlastNode, BlastOptions, BlastRadius, BlastReport, EntryPoint, GraphEdge, GraphNode, UnresolvedCalls,
 } from "../model.js"
-import { byCode, type GraphIndex } from "./index.js"
+import { analysisWarnings } from "./diagnostics.js"
+import { byCode, directImporters, type GraphIndex } from "./index.js"
 
 /** Distances from the selection, including the distinct targets at zero. */
 function walk(
@@ -102,5 +103,7 @@ export function blastReport(index: GraphIndex, radius: BlastRadius): BlastReport
   const entryPoints = radius.entryPoints
     .map((e) => entryById.get(e.id))
     .filter((e): e is EntryPoint => e !== undefined)
-  return { blast: radius, nodes, entryPoints, unresolved }
+  const warnings = analysisWarnings(index.graph)
+  const importers = directImporters(index, radius.targets)
+  return { blast: radius, nodes, entryPoints, unresolved, ...(warnings.length && { warnings }), ...(importers.length && { importers }) }
 }

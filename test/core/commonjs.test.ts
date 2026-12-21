@@ -300,7 +300,7 @@ function go() {
   expect(edgeList(g)).toEqual([])
   expect(counts(g)).toEqual({ unlinked: 3, memberCalls: 0 })                 // the .json file, the .d.ts file, require(name)
   expect(g.stats.dynamicCalls).toBe(1)
-  expect(g.stats.unresolvedImports).toEqual([{ file: `lib.${e}`, specifier: "./absent" }])
+  expect(g.stats.unresolvedImports).toEqual([{ file: `lib.${e}`, specifier: "./absent", line: 3 }])
 })
 
 for (const [title, index] of [
@@ -617,7 +617,7 @@ run()
   expect(edgeList(g)).toEqual([`main.${e}#<module> -> main.${e}#run call sure`])
   // a.count() is unlinked in both; nothing() is an alias to nothing in .js (counted nowhere) and a destructured variable in .ts (unlinked)
   expect(counts(g)).toEqual({ unlinked: e === "js" ? 1 : 2, memberCalls: 1 })   // a.missing()
-  expect(g.stats.unresolvedImports).toEqual([{ file: `main.${e}`, specifier: "./absent" }])
+  expect(g.stats.unresolvedImports).toEqual([{ file: `main.${e}`, specifier: "./absent", line: 8 }])
   expect(externals(g)).toEqual([`main.${e}#run: left-pad default 1`, `main.${e}#run: node:fs readFileSync 1`])
 })
 
@@ -677,6 +677,7 @@ export const setPadText = async (id: string, text: string) => {
   expect(edgeList(g)).toEqual([
     "db/API.ts#setPadText -> db/Pad.ts#cleanText call sure",
     "db/API.ts#setPadText -> db/PadManager.ts#getPad call sure",
+    "db/API.ts#setPadText -> utils/Settings.ts#<module> read sure",
     "db/Pad.ts#Pad.remove -> db/PadManager.ts#removePad call sure",
     "db/Pad.ts#Pad.setText -> db/Pad.ts#cleanText call sure",
     "db/PadManager.ts#getPad -> db/Pad.ts#Pad call sure",

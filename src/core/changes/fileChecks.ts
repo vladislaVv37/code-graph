@@ -14,6 +14,6 @@ export function unimportedNewFiles(after: Graph, pairing: NodePairing): string[]
 /** The entries of stats.unresolvedImports, each once, by file and specifier. */
 export function missingImports(graph: Graph): { file: string; specifier: string }[] {
   const missing = new Map<string, { file: string; specifier: string }>()
-  for (const item of graph.stats.unresolvedImports) missing.set(JSON.stringify([item.file, item.specifier]), item)
+  for (const { file, specifier } of graph.stats.unresolvedImports) missing.set(JSON.stringify([file, specifier]), { file, specifier })
   return [...missing.values()].sort((a, b) => byCode(a.file, b.file) || byCode(a.specifier, b.specifier))
 }

@@ -1,5 +1,6 @@
-import type { SearchHit } from "../model.js"
-import { byCode, type GraphIndex } from "./index.js"
+import { baseName } from "../changes/pair.js"
+import type { GraphNode, SearchHit } from "../model.js"
+import { byCode, displayName, type GraphIndex } from "./index.js"
 
 export type QueryResolution =
   | { status: "found"; targets: string[] }
@@ -8,6 +9,14 @@ export type QueryResolution =
 
 /** Last part of a name after the dot; the whole name when there is no dot. */
 const lastPart = (name: string) => name.slice(name.lastIndexOf(".") + 1)
+
+function nodeNames(node: GraphNode): string[] {
+  const canonical = baseName(node.name)
+  const names = [node.name, lastPart(node.name)]
+  if (canonical !== node.name) names.push(canonical, lastPart(canonical))
+  if (node.declaredName) names.push(node.declaredName)
+  return names
+}
 
 function isSubsequence(needle: string, text: string): boolean {
   let at = 0
@@ -34,26 +43,32 @@ function bestRank(needle: string, texts: string[]): number | undefined {
 }
 
 const nodeHit = (n: GraphIndex["graph"]["nodes"][number]): SearchHit =>
-  ({ type: "node", id: n.id, label: n.name, file: n.file, line: n.startLine })
+  ({ type: "node", id: n.id, label: displayName(n), file: n.file, line: n.startLine })
 const entryHit = (e: GraphIndex["graph"]["entryPoints"][number]): SearchHit =>
   ({ type: "entry", id: e.id, label: e.label, file: e.file, line: e.line })
 
 export function search(index: GraphIndex, query: string, limit = 20): SearchHit[] {
   const needle = query.toLowerCase()
   if (needle === "") return []
+  // Paste an id from the CLI, or e.g. "routes/users.ts:42". A bare file name should stay a single file hit.
+  const path = needle.replace(/\\/g, "/").replace(/^\.\//, "")
+  const place = /^(.*):(\d+)$/.exec(path)
+  const atPlace = (file: string, line: number) => place && line === Number(place[2]) &&
+    (file.toLowerCase() === place[1] || file.toLowerCase().endsWith("/" + place[1]))
   const found: { rank: number; hit: SearchHit }[] = []
   const add = (rank: number | undefined, hit: SearchHit) => { if (rank !== undefined) found.push({ rank, hit }) }
 
   for (const node of index.graph.nodes) {
-    if (node.kind === "module") continue
-    add(bestRank(needle, [node.name, lastPart(node.name)]), nodeHit(node))
+    if (path.includes("#") && node.id.toLowerCase() === path) add(-1, nodeHit(node))
+    else if (node.kind !== "module") add(atPlace(node.file, node.startLine) ? 0 : bestRank(needle, nodeNames(node)), nodeHit(node))
   }
   for (const file of index.graph.files) {
     add(bestRank(needle, [file.path, file.path.slice(file.path.lastIndexOf("/") + 1)]),
       { type: "file", id: file.path, label: file.path, file: file.path })
   }
   for (const entry of index.graph.entryPoints) {
-    add(bestRank(needle, [entry.label]), entryHit(entry))
+    if (entry.id.toLowerCase() === path) add(-1, entryHit(entry))
+    else add(atPlace(entry.file, entry.line) ? 0 : bestRank(needle, [entry.label]), entryHit(entry))
   }
 
   found.sort((a, b) =>
@@ -77,20 +92,38 @@ export function resolveQuery(index: GraphIndex, query: string): QueryResolution 
   if (entry) return { status: "found", targets: [...entry.nodes] }
 
   const byId = <T extends { id: string }>(a: T, b: T) => byCode(a.id, b.id)
-  const matches = [
+  const path = query.replace(/\\/g, "/").replace(/^\.\//, "")
+  const file = index.nodesByFile.get(path)
+  const needle = query.toLowerCase()
+  if (!needle.trim()) return { status: "not-found" }
+
+  // Keep exact name and label precedence. A partial query must never silently pick one of several targets.
+  const collect = (accept: (name: string) => boolean) => [
     ...index.graph.nodes
-      .filter((n) => n.kind !== "module" && (n.name === query || lastPart(n.name) === query))
-      .sort(byId)
-      .map((n) => ({ hit: nodeHit(n), targets: [n.id] })),
+      .filter(n => n.kind !== "module" && nodeNames(n).some(accept)).sort(byId)
+      .map(n => ({ hit: nodeHit(n), targets: [n.id] })),
     ...index.graph.entryPoints
-      .filter((e) => e.label === query)
-      .sort(byId)
-      .map((e) => ({ hit: entryHit(e), targets: [...e.nodes] })),
-  ].map((m) => ({ ...m, set: new Set(m.targets) }))
-  const left = matches.filter((m, i) => matches.every((other, j) => {
-    if (j === i) return true
-    const same = covers(m.set, other.set) && covers(other.set, m.set)
-    return same ? j > i : !covers(other.set, m.set)
+      .filter(e => accept(e.label)).sort(byId)
+      .map(e => ({ hit: entryHit(e), targets: [...e.nodes] })),
+  ]
+  let matches = collect(name => name === query)
+  if (!matches.length && file?.length) return { status: "found", targets: file.map(n => n.id) }
+  if (!matches.length && !query.includes("#") && !/^(route|script|custom|export):/.test(query)) {
+    matches = collect(name => name.toLowerCase() === needle)
+    if (!matches.length) matches = collect(name => name.toLowerCase().includes(needle))
+  }
+  // Compare only intersecting matches. A short query can hit thousands of unrelated functions.
+  const distinct = matches.map(m => ({ ...m, set: new Set(m.targets) }))
+  const holders = new Map<string, number[]>()
+  distinct.forEach(({ set }, i) => {
+    for (const id of set) {
+      if (!holders.has(id)) holders.set(id, [])
+      holders.get(id)!.push(i)
+    }
+  })
+  const left = distinct.filter((m, i) => (holders.get(m.targets[0]) ?? []).every(j => {
+    const other = distinct[j]
+    return i === j || other.set.size < m.set.size || (other.set.size === m.set.size && j > i) || !covers(other.set, m.set)
   }))
 
   if (left.length === 0) return { status: "not-found" }

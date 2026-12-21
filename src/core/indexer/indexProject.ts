@@ -1,61 +1,76 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import ts from "typescript"
-import { SCHEMA_VERSION, type Graph } from "../model.js"
+import { SCHEMA_VERSION, type Graph, type SyntaxIssue } from "../model.js"
 import { diskView } from "../view/disk.js"
 import type { ProjectView } from "../view/types.js"
 import { collectEdges } from "./edges.js"
-import { defaultDetectors, importedFilesOf, readPackageJson, runDetectors, valueImportedFilesOf } from "./entrypoints/registry.js"
+import { defaultDetectors, importedFilesOf, runDetectors, valueImportedFilesOf } from "./entrypoints/registry.js"
+import { packagesOf } from "./entrypoints/packages.js"
 import type { EntryPointDetector } from "./entrypoints/types.js"
 import { collectImports, lazyLinks } from "./imports.js"
 import { collectNodes } from "./nodes.js"
 import { createProgramBundle, usesCommonJs } from "./program.js"
-import { readProjectConfig } from "./projectConfig.js"
+import { normalMask, readProjectConfig } from "./projectConfig.js"
 import { createResolver } from "./resolve.js"
 import { scanProject } from "./scan.js"
 
 export type IndexStage = "scan" | "program" | "nodes" | "entrypoints" | "edges"
 export interface IndexOptions {
   ignore?: string[]
-  onProgress?: (stage: IndexStage) => void
+  onProgress?: (stage: IndexStage, paths?: readonly string[]) => void   // scanned paths just before loading TypeScript
   detectors?: EntryPointDetector[]   // only these run; by default defaultDetectors
   view?: ProjectView                 // what the project is read through; by default the disk under rootDir
 }
 
 let toolVersion: string | undefined
 /** Version from the tool's own package.json: three folders up from src/core/indexer and from dist/core/indexer. */
-function readToolVersion(): string {
+export function readToolVersion(): string {
   toolVersion ??= (JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string }).version
   return toolVersion
 }
 
 export function indexProject(rootDir: string, options: IndexOptions = {}): Graph {
   const startedAt = Date.now()
-  const progress = options.onProgress ?? (() => {})
+  const progress = options.onProgress
 
-  progress("scan")
+  progress?.("scan")
   // every read of the project goes through this one view: a read past it would mix the disk into an earlier state
   const view = options.view ?? diskView(rootDir)
   const config = readProjectConfig(view)
-  const ignore = options.ignore ?? []
+  const ignore = (options.ignore ?? []).map(normalMask)
   const detectors = options.detectors ?? defaultDetectors
-  const { files, skipped } = scanProject(view, config, ignore)
-  progress("program")
+  const { files, skipped, ...scanNotes } = scanProject(view, config, ignore)
+  progress?.("program", files.map(f => f.path))
   const bundle = createProgramBundle(view, files)
-  progress("nodes")
+  // Keep the parts the parser recovered for navigation and mark the file as unreliable for comparisons.
+  const syntaxErrors: SyntaxIssue[] = []
+  for (const { path } of files) {
+    const sf = bundle.sourceFile(path)
+    for (const error of bundle.program.getSyntacticDiagnostics(sf)) {
+      const pos = sf.getLineAndCharacterOfPosition(error.start ?? 0)
+      syntaxErrors.push({ file: path, line: pos.line + 1, column: pos.character + 1, code: error.code,
+        message: ts.flattenDiagnosticMessageText(error.messageText, " ") })
+    }
+  }
+  progress?.("nodes")
   const table = collectNodes(bundle, files)
-  progress("entrypoints")
+  progress?.("entrypoints")
   const imports = collectImports(bundle, files)
+  const packages = packagesOf(view, files)
+  const tests = new Set(files.filter(f => f.isTest).map(f => f.path))
+  // Importing an application from its test harness does not change how the application starts.
+  const production = imports.links.filter(link => !tests.has(link.from))
   const entryPoints = runDetectors({
     rootDir, bundle, files, table, resolver: createResolver(bundle, table), config,
-    packageJson: readPackageJson(view), importedFiles: importedFilesOf(imports.links),
-    valueImportedFiles: valueImportedFilesOf(imports.links),
+    packages, packageJson: packages.all[0].manifest, importedFiles: importedFilesOf(production),
+    valueImportedFiles: valueImportedFilesOf(production),
   }, detectors)
-  progress("edges")
+  progress?.("edges")
   // after the detectors: a claim of an anonymous handler changes which node holds a call
   const lazy = lazyLinks(imports.links, imports.sites, table)
   // a fresh resolver: detectors may have claimed functions after the first one cached its answers
-  const { edges, unresolved, counters } = collectEdges(bundle, table, createResolver(bundle, table), files, imports.links, imports.sites, lazy)
+  const { edges, unresolved, counters, callSites } = collectEdges(bundle, table, createResolver(bundle, table), files, imports.links, imports.sites, lazy)
   // after the last claim (the detectors make them): the hashes of claimed nodes and of their outer nodes
   table.finishHashes()
   const { nodes } = table
@@ -78,6 +93,9 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
     entryPoints,
     unresolved,
     stats: {
+      ...scanNotes,
+      ...(syntaxErrors.length && { syntaxErrors }),
+      ...(callSites.length && { callSites }),
       files: files.length,
       skippedFiles: skipped.length,
       nodes: nodes.length,

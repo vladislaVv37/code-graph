@@ -11,7 +11,7 @@ import type { GitBases } from "./bases.js"
 import { changesSince, readBlobs, untrackedFiles, type GitRepo } from "./git.js"
 
 export type BaseWarning =
-  | { kind: "settings-differ"; files: string[] }    // of package.json, tsconfig.json, jsconfig.json, .gitignore, codegraph.config.json in the project folder: the ones that differ
+  | { kind: "settings-differ"; files: string[] }    // project settings in the root that differ
   | { kind: "outside-changes"; files: string[] }    // files outside the project folder that differ and were read, as paths from the project folder: "../tsconfig.base.json"
   | { kind: "missing-objects"; files: string[] }    // project paths whose earlier content is not in the repository
 export interface EarlierState { graph: Graph; view: ProjectView; warnings: BaseWarning[] }   // view: the one the graph was built with, good for that moment only (rule 8)
@@ -37,7 +37,7 @@ function patches(rootDir: string, repo: GitRepo, commit: string, known?: GitBase
   ]
 }
 
-const settings = [".gitignore", "codegraph.config.json", "jsconfig.json", "package.json", "tsconfig.json"]
+const settings = [".gitignore", "codegraph.config.json", "jsconfig.json", "package.json", "pnpm-workspace.yaml", "tsconfig.json"]
 
 function changedSettings(changes: Patch[]): BaseWarning | null {
   const keys = new Set(changes.map(c => viewKey(c.file)))
@@ -54,7 +54,7 @@ export function gitDifferences(rootDir: string, repo: GitRepo, commit: string, k
   return { changes, settings: changedSettings(changes), outsideKey: JSON.stringify(outsidePaths) }
 }
 
-const scanned = (file: string) => !outside(file) && /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|(?:^|\/)\.gitignore)$/.test(viewKey(file))
+const scanned = (file: string) => !outside(file) && /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|(?:^|\/)\.gitignore|^pnpm-workspace\.yaml)$/.test(viewKey(file))
 
 function patchedView(rootDir: string, repo: GitRepo, changes: Patch[], indexing: boolean) {
   const overlay: Overlay = { earlier: new Map(), absent: new Set() }

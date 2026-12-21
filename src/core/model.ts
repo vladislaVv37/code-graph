@@ -68,6 +68,7 @@ export interface GraphNode {
   id: string                     // "<file>#<name>", for example "base/packet.cjs#loadArticle"
   kind: NodeKind
   name: string                   // "loadArticle", "UserService.create", "<module>"
+  declaredName?: string          // explicit function expression name when the binding gives it a different name
   file: string                   // FileInfo.path
   startLine: number              // 1-based, inclusive
   endLine: number
@@ -87,7 +88,7 @@ export interface ExternalCall {
   count: number
 }
 
-export type EdgeKind = "call" | "ref" | "import"
+export type EdgeKind = "call" | "ref" | "import" | "read"  // read: a value defined at the top level of another file
 
 export interface GraphEdge {
   from: string                   // node id
@@ -116,16 +117,31 @@ export interface UnresolvedCalls {
   sites: { from: string; line: number }[]   // from: id of the node that contains the call
 }
 
+export interface SyntaxIssue {
+  file: string
+  line: number
+  column: number
+  code: number
+  message: string
+}
+
+/** One line per occurrence, grouped by file so large projects do not repeat a path for each missed call. */
+export interface CallSites { file: string; dynamic?: number[]; unresolved?: number[]; unlinked?: number[] }
+
 export interface IndexStats {
+  syntaxErrors?: SyntaxIssue[]
+  unmatchedIgnore?: string[]
+  profileFolders?: string[]
+  callSites?: CallSites[]
   files: number
-  skippedFiles: number           // not parsed: unsupported (.vue, .svelte), minified, too large, unreadable (Graph.skipped)
+  skippedFiles: number           // not parsed: unsupported (.astro, .vue, .svelte), minified, too large, unreadable (Graph.skipped)
   nodes: number
   edges: { sure: number; unsure: number }
   entryPoints: Record<string, number>   // by kind
   dynamicCalls: number
   unresolvedMemberCalls: number  // all method calls on untyped values that produced no link
   unlinkedReferences: number     // the target is found in the project but is not a node
-  unresolvedImports: { file: string; specifier: string }[]   // imports of project files that are not found
+  unresolvedImports: { file: string; specifier: string; line?: number }[]   // first occurrence of each missing project import
   durationMs: number
 }
 
@@ -157,6 +173,8 @@ export interface BlastRadius {
 }
 
 export interface BlastReport {
+  warnings?: string[]
+  importers?: FileImport[]       // direct import sites of selected modules, including type-only bindings
   blast: BlastRadius
   nodes: GraphNode[]             // all nodes of the beam and the targets
   entryPoints: EntryPoint[]
@@ -208,7 +226,7 @@ export interface FileChange {
   status: "added" | "changed" | "moved" | "removed" | "unread" | "read"
   path: string
   before?: string
-  reason?: SkippedFile["reason"]
+  reason?: SkippedFile["reason"] | "syntax"
   imports?: { added: string[]; removed: string[] }
 }
 export interface RemovedEdge extends GraphEdge { fromGone?: true; toGone?: true }

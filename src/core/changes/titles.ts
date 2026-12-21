@@ -1,4 +1,5 @@
 import type { Messages } from "../../i18n/index.js"
+import { displayName } from "../graph/index.js"
 import type { BaseInfo, Finding, GraphNode, NodeChange } from "../model.js"
 
 /** "2026-12-21 14:30", local time. */
@@ -48,8 +49,8 @@ export function basePick(base: BaseInfo, m: Messages): string {
 }
 
 /** The name a list shows for a node: its name, or "top-level code of src/x.ts" for a module node. */
-export function nodeTitle(node: Pick<GraphNode, "kind" | "name" | "file">, m: Messages): string {
-  return node.kind === "module" ? m.changes.module(node.file) : node.name
+export function nodeTitle(node: Pick<GraphNode, "kind" | "name" | "file" | "declaredName">, m: Messages): string {
+  return node.kind === "module" ? m.changes.module(node.file) : displayName(node)
 }
 
 /** "Import cycle", "Layer rule broken", "Import of a missing file", "New file, nothing imports it"; for no-callers: "No callers found" (sure), else by reason. */

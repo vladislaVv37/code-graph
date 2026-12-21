@@ -11,6 +11,7 @@ import { CodeView, type CodeAnswer } from "../../web/src/panels/CodePanel.js"
 import { Health, HealthList } from "../../web/src/panels/Health.js"
 import { RemovedView, type RemovedCode } from "../../web/src/panels/RemovedPanel.js"
 import { WhatChangedView, type LinesAnswer } from "../../web/src/panels/WhatChanged.js"
+import { tree } from "../core/helpers/tree.js"
 import { changedFixture } from "./helpers.js"
 
 const shop = buildIndex(indexProject("test/fixtures/shop"))
@@ -44,6 +45,27 @@ test("the code panel shows where the node is, its signature, doc, highlighted co
   expect(html.match(/class="name-button"/g)).toHaveLength(6)             // each neighbour's name is its own button
   expect(text(html)).not.toMatch(/External calls|Not counted|File changed after indexing|Loading the code/)
   expect(html).not.toContain("btn-refresh-panel")
+})
+
+test("data readers, import sites and the declared function name are visible in the code panel", () => {
+  const index = buildIndex(indexProject(tree({
+    "settings.ts": "export const fee = 4",
+    "app.ts": "import {fee} from './settings'\nexport const pay = function calculate(){return fee}",
+    "types.ts": "import type {fee} from './settings'",
+  })))
+  const show = (id: string) => text(renderToStaticMarkup(createElement(CodeView, {
+    index, id, answer: { status: "loading" }, refreshing: false, onRefresh() {}, onClose() {}, onSelect() {},
+  })))
+  const module = show("settings.ts#<module>")
+  expect(module).toContain("Callers (0)")
+  expect(module).toContain("Data readers (1)")
+  expect(module).toContain("calculate (pay)")
+  expect(module).toContain("Direct import sites (2)")
+  expect(module).toContain("types.ts:1 (type only)")
+  const reader = show("app.ts#pay")
+  expect(reader).toContain("calculate (pay)")
+  expect(reader).toContain("Calls (0)")
+  expect(reader).toContain("Data sources (1)")
 })
 
 test("the lines of the panel are the ones the server answered with", () => {
@@ -98,7 +120,8 @@ test("the health badge has a check mark at zero, the number of warnings otherwis
   const stats = shop.graph.stats
   const badge = (s: typeof stats) => renderToStaticMarkup(createElement(Health, { stats: s })).match(/<button[^>]*>[^<]*<\/button>/)![0]
   expect(badge({ ...stats, unresolvedImports: [], unlinkedReferences: 0, skippedFiles: 0 })).toMatch(/aria-label="Index health: no warnings"[^>]*>✓</)
-  const some = { ...stats, unresolvedImports: [{ file: "a.js", specifier: "./x" }], unlinkedReferences: 2, skippedFiles: 1, dynamicCalls: 5, unresolvedMemberCalls: 8 }
+  // An index saved before call sites were collected still has usable counts.
+  const some = { ...stats, callSites: undefined, unresolvedImports: [{ file: "a.js", specifier: "./x" }], unlinkedReferences: 2, skippedFiles: 1, dynamicCalls: 5, unresolvedMemberCalls: 8 }
   expect(badge(some)).toMatch(/aria-label="Index health: 4 warnings"[^>]*>⚠ 4</)
   expect(badge(some)).toContain('aria-expanded="false"')
   const list = text(renderToStaticMarkup(createElement(HealthList, { stats: some })))

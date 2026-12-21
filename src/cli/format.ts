@@ -1,5 +1,6 @@
 import { baseLong, cycleRing, earlierPlace, findingLabel, layerDetail, nodeTitle } from "../core/changes/titles.js"
-import { byCode } from "../core/graph/index.js"
+import { missingImportText, syntaxText } from "../core/graph/diagnostics.js"
+import { byCode, displayName } from "../core/graph/index.js"
 import type { BlastReport, ChangeReport, FileChange, Finding, Graph, NodeChange } from "../core/model.js"
 import type { Messages } from "../i18n/index.js"
 
@@ -12,7 +13,7 @@ export function formatBlast(report: BlastReport, m: Messages): string {
   const lines: string[] = []
   for (const id of blast.targets) {
     const n = nodeById.get(id)
-    if (n) lines.push(`${n.name}  ${n.file}:${n.startLine}-${n.endLine}`)
+    if (n) lines.push(`${displayName(n)}  ${n.file}:${n.startLine}-${n.endLine}`)
   }
   const s = blast.summary
   lines.push(m.affected(s.entryPoints, s.functions, s.unsureFunctions))
@@ -20,19 +21,37 @@ export function formatBlast(report: BlastReport, m: Messages): string {
   lines.push(m.uses(s.uses))
   if (s.notCounted > 0) lines.push(m.notCounted(s.notCounted))
 
+  for (const text of report.warnings ?? []) lines.push(m.changes.warning(text))
+
   const unsureEntry = new Set(blast.entryPoints.filter((e) => e.viaUnsure).map((e) => e.id))
   if (report.entryPoints.length > 0) {
-    const kindWidth = Math.max(...report.entryPoints.map((e) => e.kind.length))
+    const kindWidth = report.entryPoints.reduce((max, e) => Math.max(max, e.kind.length), 0)
     lines.push("", `${m.entryPointsTitle}:`)
-    for (const e of report.entryPoints) lines.push(`  ${e.kind.padEnd(kindWidth)}  ${e.label}${unsureEntry.has(e.id) ? " ?" : ""}`)
+    const ids = new Map<string, number>()
+    for (const e of report.entryPoints) ids.set(e.label, (ids.get(e.label) ?? 0) + 1)
+    for (const e of report.entryPoints) {
+      const where = ids.get(e.label)! > 1 ? `  ${e.file}:${e.line}  ${e.id}` : ""
+      lines.push(`  ${e.kind.padEnd(kindWidth)}  ${e.label}${unsureEntry.has(e.id) ? " ?" : ""}${where}`)
+    }
+  }
+
+  if (report.importers?.length) {
+    lines.push("", `${m.diagnostics.importSites} (${report.importers.length})`)
+    for (const site of report.importers.slice(0, MAX_CALLERS)) {
+      const type = site.typeOnly ? ` (${m.diagnostics.typeOnly})` : ""
+      lines.push(`  ${site.from}:${site.line} → ${site.to}${type}`)
+    }
+    if (report.importers.length > MAX_CALLERS) lines.push("  " + m.moreCallers(report.importers.length - MAX_CALLERS))
   }
 
   const callers = [...blast.upstream].sort((a, b) => a.distance - b.distance || byCode(a.id, b.id))
   if (callers.length > 0) {
     const shown = callers.slice(0, MAX_CALLERS)
+    const targets = new Set(blast.targets)
+    const reads = new Set(blast.edges.filter(e => e.kind === "read" && targets.has(e.to)).map(e => e.from))
     const rows = shown.map((c) => {
       const n = nodeById.get(c.id)
-      return { distance: String(c.distance), name: n?.name ?? c.id, where: n ? `${n.file}:${n.startLine}` : "", unsure: c.viaUnsure }
+      return { distance: String(c.distance), name: (n ? displayName(n) : c.id) + (reads.has(c.id) ? ` (${m.diagnostics.read})` : ""), where: n ? `${n.file}:${n.startLine}` : "", unsure: c.viaUnsure }
     })
     const distWidth = Math.max(...rows.map((r) => r.distance.length))
     const nameWidth = Math.max(...rows.map((r) => r.name.length))
@@ -64,7 +83,26 @@ export function formatStats(graph: Graph, m: Messages): string {
     [m.stat.time, st.durationMs],
   ]
   const width = Math.max(...rows.map(([label]) => label.length))
-  return rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`).join("\n")
+  const lines = rows.map(([label, value]) => `${label.padEnd(width)}  ${value}`)
+  const show = (heading: string, count: number, sample: string[]) => {
+    if (!sample.length) return
+    lines.push("", heading, ...sample.map(s => "  " + s))
+    if (count > sample.length) lines.push("  " + m.diagnostics.more(count - sample.length))
+  }
+  const syntax = st.syntaxErrors ?? []
+  show(m.diagnostics.incomplete(`${m.diagnostics.syntax} (${syntax.length})`, false), syntax.length,
+    syntax.slice(0, SECTION_LIMIT).map(syntaxText))
+  show(m.stat.skippedFiles, graph.skipped.length, graph.skipped.slice(0, SECTION_LIMIT).map(f => m.diagnostics.skipped(f.path, f.reason)))
+  show(m.stat.unresolvedImports, st.unresolvedImports.length, st.unresolvedImports.slice(0, SECTION_LIMIT).map(missingImportText))
+  for (const [kind, key] of [["unlinked", "unlinkedReferences"], ["dynamic", "dynamicCalls"], ["unresolved", "unresolvedMemberCalls"]] as const) {
+    const places: string[] = []
+    for (const group of st.callSites ?? []) {
+      if (places.length === SECTION_LIMIT) break
+      for (const line of group[kind]?.slice(0, SECTION_LIMIT - places.length) ?? []) places.push(group.file + ":" + line)
+    }
+    show(m.stat[key], st[key], places)
+  }
+  return lines.join("\n")
 }
 
 const SECTION_LIMIT = 20

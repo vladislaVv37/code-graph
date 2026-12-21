@@ -1,4 +1,4 @@
-import type { EntryPoint, FileInfo, Graph, GraphEdge, GraphNode } from "../model.js"
+import type { EntryPoint, FileImport, FileInfo, Graph, GraphEdge, GraphNode } from "../model.js"
 
 /** Plain code-unit order for ids and paths; never localeCompare. */
 export const byCode = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -11,6 +11,21 @@ export interface GraphIndex {
   inEdges: Map<string, GraphEdge[]>           // by to
   nodesByFile: Map<string, GraphNode[]>
   entryPointsByNode: Map<string, EntryPoint[]>
+}
+
+/** Keep the declaration searchable and visible without renaming the binding or changing its id. */
+export function displayName(node: Pick<GraphNode, "name" | "declaredName">): string {
+  return node.declaredName ? `${node.declaredName} (${node.name})` : node.name
+}
+
+/** Import sites for selected module nodes. These include type-only and unused bindings, outside the radius. */
+export function directImporters(index: GraphIndex, targets: readonly string[]): FileImport[] {
+  const paths = new Set<string>()
+  for (const id of targets) {
+    const node = index.nodeById.get(id)
+    if (node?.kind === "module") paths.add(node.file)
+  }
+  return paths.size ? index.graph.imports.filter(link => link.from !== link.to && paths.has(link.to)) : []
 }
 
 function push<V>(map: Map<string, V[]>, key: string, value: V): void {

@@ -1,6 +1,7 @@
 import { posix } from "node:path"
 import type { EntryPoint } from "../../model.js"
 import type { NodeTable } from "../nodes.js"
+import type { Packages } from "./packages.js"
 import type { ProgramBundle } from "../program.js"
 import type { ProjectConfig } from "../projectConfig.js"
 import type { Resolver } from "../resolve.js"
@@ -14,7 +15,8 @@ export interface DetectorContext {
   resolver: Resolver
   config: ProjectConfig
   packageJson: Record<string, unknown> | null     // package.json from the project root
-  importedFiles: Set<string>                      // files imported by at least one project file
+  packages: Packages
+  importedFiles: Set<string>                      // imports from non-test files only
   valueImportedFiles: Set<string>                 // files another project file imports a value from
 }
 

@@ -11,6 +11,8 @@ export interface NodeTable {
   byDeclaration(decl: ts.Node): GraphNode | undefined    // declaration of a function, method, class or wrapper binding → node
   enclosing(node: ts.Node): GraphNode                    // nearest enclosing node; at the top level, the module node
   moduleOf(file: string): GraphNode
+  claimCallbacks(): void                          // after route detectors have chosen their handler ids
+  callbacks: ReadonlySet<ts.FunctionExpression>    // free named callbacks passed to other code
   claimAnonymous(fn: ts.FunctionExpression | ts.ArrowFunction, name: string): GraphNode
   /**
    * Computes the hashes a claim left open (the claimed node's and its outer node's, `""` until then). Called once
@@ -292,6 +294,19 @@ export function moduleSymbolOf(sf: ts.SourceFile, checker: ts.TypeChecker): ts.S
   return checker.getSymbolAtLocation(sf) ?? (sf as ts.SourceFile & { symbol?: ts.Symbol }).symbol
 }
 
+/** An alias can lead to a concrete function through an erased import or re-export. Inspect every hop. */
+export function isTypeOnlyAlias(symbol: ts.Symbol, checker: ts.TypeChecker): boolean {
+  if (!(symbol.flags & ts.SymbolFlags.Alias)) return false
+  const seen = new Set<ts.Symbol>()
+  let current: ts.Symbol | undefined = symbol
+  while (current && (current.flags & ts.SymbolFlags.Alias) && !seen.has(current)) {
+    if (current.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return true
+    seen.add(current)
+    current = checker.getImmediateAliasedSymbol(current)
+  }
+  return false
+}
+
 /**
  * A top-level statement that only links the file to other modules: an import, an `export … from`/`export { … }`, an
  * `import x = …`, or a variable statement whose every declaration is `require(…)` or a property chain on it. It is
@@ -352,6 +367,8 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
   const owners = new Map<ts.Node, GraphNode>()        // ts node whose subtree belongs to the graph node
   const declarations = new Map<ts.Node, GraphNode>()
   const functions = new Map<ts.Node, GraphNode>()     // function-like ts node → node whose code it is
+  const pendingCallbacks = new Set<ts.FunctionExpression>()
+  const callbacks = new Set<ts.FunctionExpression>()
   const classes = new Map<ts.Node, GraphNode>()
   const modules = new Map<string, GraphNode>()
   const fileOf = new Map<ts.SourceFile, { path: string; rank: number }>()
@@ -393,6 +410,8 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       id: `${file.path}#${name}`,
       kind: spec.kind,
       name,
+      ...(spec.fn && ts.isFunctionExpression(spec.fn) && spec.fn.name && spec.fn.name.text !== spec.short
+        ? { declaredName: spec.fn.name.text } : {}),
       file: file.path,
       startLine: lineAt(sf, start),
       endLine: lineAt(sf, end),
@@ -494,6 +513,10 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     if (ts.isFunctionDeclaration(n)) {
       const own = n.name ? n.name.text : hasDefaultModifier(n) ? "default" : ""
       if (n.body && own) add(sf, { own, short: own, kind: "function", range: n, keys: [n], fn: n })
+    } else if (ts.isFunctionExpression(n) && n.name && !functions.has(n)) {
+      // Route detectors get first choice of identity. Other callbacks use their source names.
+      const p = outermost(n).parent
+      if (ts.isCallExpression(p) || ts.isNewExpression(p) || ts.isPropertyAssignment(p) || ts.isArrayLiteralExpression(p)) pendingCallbacks.add(n)
     } else if (ts.isClassDeclaration(n)) {
       const own = n.name ? n.name.text : hasDefaultModifier(n) ? "default" : ""
       if (own) addClass(sf, own, n, n, [n])
@@ -549,7 +572,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       }
     }
     const markSymbol = (symbol: ts.Symbol | undefined): void => {
-      if (!symbol || seen.has(symbol)) return
+      if (!symbol || seen.has(symbol) || isTypeOnlyAlias(symbol, checker)) return
       seen.add(symbol)
       if (symbol.flags & ts.SymbolFlags.Alias) markSymbol(checker.getAliasedSymbol(symbol))
       for (const d of symbol.declarations ?? []) {
@@ -701,6 +724,15 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     enclosing,
     moduleOf,
     claimAnonymous,
+    callbacks,
+    claimCallbacks() {
+      for (const fn of pendingCallbacks) {
+        if (functions.has(fn)) continue
+        claimAnonymous(fn, fn.name!.text)
+        callbacks.add(fn)
+      }
+      pendingCallbacks.clear()
+    },
     finishHashes,
   }
 }

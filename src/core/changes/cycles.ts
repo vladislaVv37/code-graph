@@ -7,8 +7,9 @@ export interface Cycle { files: string[]; links: FileImport[] }
  * Groups of two or more files that import each other in a ring. Imports that are typeOnly or lazy do not count, and neither does
  * an import of a file by itself (`Graph.imports` keeps such a link): it makes no cycle and is not among the links of one. Ordered by the first file.
  */
-export function importCycles(graph: Graph): Cycle[] {
-  const links = graph.imports.filter((link) => !link.typeOnly && !link.lazy && link.from !== link.to)
+export function importCycles(graph: Graph, exclude?: ReadonlySet<string>): Cycle[] {
+  const links = graph.imports.filter(link => !link.typeOnly && !link.lazy && link.from !== link.to
+    && !exclude?.has(link.from) && !exclude?.has(link.to))
   const outgoing = new Map<string, string[]>()
   for (const { from, to } of links) {
     const list = outgoing.get(from)

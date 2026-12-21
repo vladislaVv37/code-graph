@@ -58,6 +58,11 @@ function Screen({ initial }: { initial: GraphIndex }) {
     notice: undefined, removed: undefined, changes: noChanges,
   }))
   const { index, canvas: state, changes } = screen
+  const syntax = index.graph.stats.syntaxErrors?.[0]
+  const project = index.graph.root.split(/[\\/]/).filter(Boolean).at(-1) ?? index.graph.root
+  useEffect(() => { document.title = `${project} · ${m.ui.appTitle}` }, [project])
+  const inCurrentBeam = state.view === "beam" && state.beamTargets.length === state.selection.length
+    && state.selection.every(id => state.beamTargets.includes(id))
   const report = shownReport(screen)
   const inGit = changes.options.some(option => option.info.kind === "git")
   const lines = useMemo(() => report ? summaryLines(report, inGit, m) : [], [report, inGit])
@@ -196,6 +201,10 @@ function Screen({ initial }: { initial: GraphIndex }) {
   return (
     <div className="app">
       <header className="header">
+        <div className="identity">
+          <h1 className="project-name" title={project}>{project}</h1>
+          <span className="node-count" data-testid="node-count">{m.ui.nodesOnCanvas(model.totalNodes)}</span>
+        </div>
         <SearchBox index={index} hideTests={state.hideTests} inputRef={searchField} onPick={onPick} />
         <nav className="crumbs">
           {state.view === "overview" ? (
@@ -224,7 +233,6 @@ function Screen({ initial }: { initial: GraphIndex }) {
             </>
           )}
         </nav>
-        <span className="node-count" data-testid="node-count">{m.ui.nodesOnCanvas(model.totalNodes)}</span>
         <ChangesBar changes={changes} saving={saving} onToggle={() => send({ type: "toggleChanges" })}
           onPick={id => send({ type: "pickBase", id })} onSnapshot={snapshot} />
         <div className="header-actions">
@@ -239,29 +247,49 @@ function Screen({ initial }: { initial: GraphIndex }) {
           <button type="button" className="button" data-testid="btn-refresh" disabled={refreshing} onClick={refresh}>
             {m.ui.refresh}
           </button>
-          <Health stats={index.graph.stats} />
+          <Health stats={index.graph.stats} skipped={index.graph.skipped} projectRoot={index.graph.root} />
         </div>
       </header>
-      <section className="strip" data-testid="strip" aria-live="polite">
-        {model.radius
-          ? <Summary label={label} radius={model.radius} sureOnly={!state.includeUnsure}
-              onSureOnly={(on) => dispatch({ type: "setIncludeUnsure", value: !on })}
-              onBeam={() => dispatch({ type: "showBeam", targets: state.selection })} />
-          : report ? (
-            <div className="summary" data-testid="change-summary">
-              <div className="summary-lines">
-                {lines.map(line => <p key={line} className="summary-line" title={line}>{line}</p>)}
+      <section data-testid="strip" aria-live="polite">
+        {syntax && <p className="syntax-warning" role="alert">
+          {m.diagnostics.incomplete(`${m.diagnostics.syntax} · ${syntax.file}:${syntax.line}:${syntax.column}`, false)}
+        </p>}
+        <div className="strip">
+          {model.radius
+            ? <Summary label={label} radius={model.radius} sureOnly={!state.includeUnsure} currentBeam={inCurrentBeam}
+                onSureOnly={(on) => dispatch({ type: "setIncludeUnsure", value: !on })}
+                onBeam={() => dispatch({ type: "showBeam", targets: state.selection })} />
+            : report ? (
+              <div className="summary" data-testid="change-summary">
+                <div className="summary-lines">
+                  {lines.map(line => <p key={line} className="summary-line" title={line}>{line}</p>)}
+                </div>
               </div>
-            </div>
-          ) : <p className="hint">{m.ui.hint}</p>}
+            ) : <p className="hint">{m.ui.hint}</p>}
+        </div>
+        {(moreNodes.length > 0 || model.compact !== undefined) && (
+          <div className="more-buttons" role="group" aria-label={state.view === "changes" ? m.ui.moreChangesButton : m.ui.moreButtons}>
+            {model.compact !== undefined && (
+              <button type="button" className="button more-button" data-testid="compact-beam" aria-pressed={model.compact}
+                title={m.ui.compactHint} aria-description={m.ui.compactHint}
+                onClick={() => dispatch({ type: "setCompact", value: !model.compact })}>
+                {m.ui.compactBeam}
+              </button>
+            )}
+            {moreNodes.map((node) => (
+              <button key={node.id} type="button" className="button more-button" data-testid={`more-${node.direction}-button`}
+                onClick={() => dispatch({ type: "more", direction: node.direction })}>
+                {node.label}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
       <main className="workspace">
         {report && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
         <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : undefined} reveal={screen.reveal}
           onFirstLayout={pictured} onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />
-        {/* the lines over the canvas, one under another, and under them the "more" buttons of a beam; no box over the
-            canvas when there is none. A button has no anchor: the node it stands for may be outside the window */}
-        {(refreshError !== undefined || screen.notice !== undefined || moreNodes.length > 0 ||
+        {(refreshError !== undefined || screen.notice !== undefined ||
           changes.status === "failed" || saveError !== undefined || basesError !== undefined || empty !== undefined) && (
           <div className="workspace-alerts">
             {refreshError !== undefined && <p className="notice workspace-alert" role="alert">{m.ui.refreshFailed(refreshError)}</p>}
@@ -270,16 +298,6 @@ function Screen({ initial }: { initial: GraphIndex }) {
             {changes.status === "failed" && <p className="notice workspace-alert" role="alert">{m.ui.compareFailed(changes.error!)}</p>}
             {screen.notice !== undefined && <p className="notice workspace-alert" role="status" data-testid="notice">{screen.notice}</p>}
             {empty !== undefined && <p className="notice workspace-alert" role="status" data-testid="changes-empty">{empty}</p>}
-            {moreNodes.length > 0 && (
-              <div className="more-buttons" role="group" aria-label={state.view === "changes" ? m.ui.moreChangesButton : m.ui.moreButtons}>
-                {moreNodes.map((node) => (
-                  <button key={node.id} type="button" className="button more-button" data-testid={`more-${node.direction}-button`}
-                    onClick={() => dispatch({ type: "more", direction: node.direction })}>
-                    {node.label}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         )}
         {screen.removed !== undefined && report?.nodes.some(n => n.status === "removed" && n.id === screen.removed) && (

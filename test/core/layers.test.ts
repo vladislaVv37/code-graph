@@ -31,8 +31,11 @@ test("a mistake in the rules names the layer and the field", () => {
   expect(refused([{ name: "ui", files: ["a/**"], mayUse: ["service"] }])).toBe('ui|mayUse|codegraph.config.json: layer "ui" names an unknown layer "service" in "mayUse".')
 })
 
-test("the indexer does not read the rules; the commands that use them do, and a wrong entry elsewhere is still dropped silently", () => {
-  const root = tree({ "codegraph.config.json": '{ "ignore": [7, "skip/**"], "layers": [{ "name": "ui" }] }', "a.js": "function a() {}\n", "skip/b.js": "function b() {}\n" })
+test("the indexer validates its own masks and leaves layer validation to the commands that use the rules", () => {
+  const badMask = tree({ "codegraph.config.json": '{ "ignore": [7, "skip/**"], "layers": [{ "name": "ui" }] }' })
+  expect(() => indexProject(badMask)).toThrow(/ignore must be an array of non-empty strings/)
+  expect(() => readLayerRules(diskView(badMask))).toThrowError(expect.objectContaining({ layer: "ui", field: "files" }))
+  const root = tree({ "codegraph.config.json": '{ "ignore": ["skip/**"], "layers": [{ "name": "ui" }] }', "a.js": "function a() {}\n", "skip/b.js": "function b() {}\n" })
   expect(indexProject(root).files.map((f) => f.path)).toEqual(["a.js"])
   expect(() => readLayerRules(diskView(root))).toThrowError(expect.objectContaining({ layer: "ui", field: "files" }))
   expect(readLayerRules(diskView(tree({ "a.js": "" })))).toBeNull()

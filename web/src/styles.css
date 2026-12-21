@@ -57,24 +57,38 @@ button, input, select { font: inherit; color: inherit; }
 
 .app {
   display: grid;
-  grid-template-rows: var(--header-height) var(--summary-height) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   height: 100%;
-  min-width: 1100px;
+  height: 100dvh;
 }
 .notice { margin: 0; padding: 16px 20px; color: var(--ink-soft); }
 
 /* Header */
 .header {
-  display: flex;
+  display: grid;
+  grid-template-columns: clamp(120px, 10vw, 180px) clamp(135px, 24vw - 112px, 320px) minmax(0, 1fr) auto auto;
+  grid-template-areas: "project search crumbs compare actions";
+  min-height: var(--header-height);
   align-items: center;
   gap: 10px;
-  padding: 0 16px;
+  padding: 4px 16px;
   background: var(--paper-deep);
   border-bottom: 1px solid var(--line-button);
 }
-.search-box { position: relative; flex: none; }
+.identity { grid-area: project; min-width: 0; }
+.project-name {
+  margin: 0;
+  font-size: var(--size-summary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.search-box { grid-area: search; position: relative; min-width: 0; }
 .search {
-  width: clamp(150px, 50vw - 452px, 320px);
+  width: 100%;
+  min-width: 0;
   height: 30px;
   padding: 0 10px;
   background: var(--paper);
@@ -82,22 +96,34 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: var(--radius);
 }
 .search::placeholder { color: var(--ink-soft); opacity: 1; }
+.search:placeholder-shown { text-overflow: ellipsis; }
 .search:hover { border-color: var(--line); }
 
 /* The hits of the search, under the field. The one with the mark has the lifted body and an outline; the pointer only lifts. */
-.search-list {
+.search-popup {
   position: absolute;
   z-index: 100;
   top: calc(100% + 4px);
   left: 0;
   width: 520px;
-  max-width: calc(100vw - 32px);
-  margin: 0;
-  padding: 4px 0;
-  list-style: none;
+  max-width: calc(100vw - 190px);
   background: var(--paper-deep);
   border: 1px solid var(--line-button);
   border-radius: var(--radius);
+}
+.search-count {
+  padding: 6px 12px;
+  font-size: var(--size-small);
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--line-button);
+}
+.search-list {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .search-hit, .search-empty { display: flex; align-items: baseline; gap: 12px; padding: 6px 12px; }
 .search-hit { cursor: pointer; }
@@ -115,13 +141,15 @@ button, input, select { font: inherit; color: inherit; }
 .hit-place { flex: 1 1 0; color: var(--ink-soft); font-size: var(--size-small); }
 .hit-kind { flex: none; margin-left: auto; color: var(--ink-soft); font-size: var(--size-small); }
 
-.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.crumbs { grid-area: crumbs; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .crumb { padding: 4px 6px; border-radius: var(--radius); }
 button.crumb { background: none; border: 0; cursor: pointer; }
 button.crumb:hover { background: var(--paper-lift); }
 .crumb-separator { color: var(--ink-soft); }
 .crumb-beam { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.node-count { margin-left: auto; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.node-count { font-size: var(--size-small); color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.header-actions { grid-area: actions; justify-content: end; }
+.changes-bar { grid-area: compare; }
 .header-actions, .changes-bar { display: flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; }
 .base-picker {
   max-width: clamp(110px, 60vw - 596px, 220px);
@@ -134,7 +162,7 @@ button.crumb:hover { background: var(--paper-lift); }
 }
 .base-picker:hover { border-color: var(--line); }
 @media (max-width: 1400px) {
-  .header { gap: 8px; padding: 0 10px; }
+  .header { gap: 6px; padding-inline: 10px; }
   .header .button { padding-inline: 8px; }
   .crumbs { gap: 3px; }
   .crumb { padding-inline: 3px; }
@@ -143,31 +171,62 @@ button.crumb:hover { background: var(--paper-lift); }
 /* The index health badge and the list of its warnings, under it at the right edge */
 .health { position: relative; }
 .health-badge { min-width: 44px; font-variant-numeric: tabular-nums; }
+.health-badge[aria-expanded="true"] { border-color: var(--ink); }
+.health-badge.has-warnings { color: var(--signal); }
+.syntax-warning {
+  color: var(--signal);
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 3px 16px 6px;
+  font-size: var(--size-small);
+  background: var(--paper-deep);
+}
 .health-list {
   position: absolute;
   z-index: 100;
   top: calc(100% + 4px);
   right: 0;
-  width: 360px;
-  max-height: 60vh;
+  width: min(420px, 100vw - 24px);
+  white-space: normal;
+  max-height: min(60vh, 100dvh - 175px);
+  overscroll-behavior: contain;
   overflow-y: auto;
   padding: 10px 14px;
   background: var(--paper-deep);
   border: 1px solid var(--line-button);
   border-radius: var(--radius);
 }
-.health-heading, .health-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin: 0; padding: 3px 0; }
-.health-count { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.health-imports { margin: 0 0 6px; padding: 0 0 0 12px; list-style: none; }
-.health-imports li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.health-counts { margin: 0; }
-.health-row dt { color: var(--ink-soft); }
+.health-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.health-count { margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.health-list > .health-heading { color: var(--ink-soft); }
+.health-list summary { cursor: pointer; }
+.health-list summary .health-heading { display: inline-flex; width: calc(100% - 20px); }
+.health-list details { padding-block: 2px; border-bottom: 1px solid var(--line-grid); }
+.health-list details .button { margin-bottom: 6px; }
+.health-items {
+  margin: 0 0 6px;
+  padding: 0 0 0 16px;
+  list-style: none;
+  overflow-wrap: anywhere;
+  color: var(--ink-soft);
+  font: var(--size-small) / 1.55 var(--mono);
+}
+.health-items a {
+  display: block;
+  color: var(--ink);
+  min-block-size: 24px;
+  padding-block: 3px;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+.health-items a:is(:hover, :focus-visible) { color: var(--signal); }
 
 /* Summary strip: the same height with and without a selection */
 .strip {
   display: flex;
   align-items: center;
-  padding: 0 16px;
+  min-height: var(--summary-height);
+  padding: 5px 16px;
   background: var(--paper-deep);
   border-bottom: 1px solid var(--line-button);
   overflow: hidden;
@@ -201,7 +260,7 @@ button.crumb:hover { background: var(--paper-lift); }
 .button:disabled { color: var(--ink-soft); cursor: default; }
 
 /* The workspace: the canvas between the optional list and code panel. */
-.workspace { position: relative; display: flex; min-height: 0; }
+.workspace { position: relative; display: flex; min-height: 0; min-width: 0; }
 .canvas { position: relative; flex: 1 1 0; min-width: 0; }
 .change-list {
   flex: none;
@@ -246,8 +305,7 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
 .row-detail { grid-column: 2; }
 .list-note { margin: 12px 6px 0; padding-top: 10px; border-top: 1px solid var(--line-button); overflow-wrap: anywhere; }
 .change-list ~ .workspace-alerts { left: calc(var(--list-width) + 12px); }
-/* The lines over the canvas (a refresh that failed, a pick a refresh dropped) and the "more" buttons of a beam stand in
-   one column, so none covers another */
+/* Transient notices over the canvas. Keep the graph itself interactive between notices. */
 .workspace-alerts {
   position: absolute;
   z-index: 10;
@@ -257,6 +315,7 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+  right: 12px;
   max-width: 560px;
   pointer-events: none;      /* the column is only a box: what lies between its items stays in reach */
 }
@@ -269,11 +328,16 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
   border-radius: var(--radius);
   color: var(--ink);
 }
-/* The "more" buttons of a beam, last in the column. They stand clear of the canvas notice, which takes the corner from
-   the top of the canvas down to 52 px (two paddings of 16 px, a line of 13 px x 1.4, its border): alone in the column
-   they start at 12 + 48 = 60 px, and under a line at 12 + 36 + 8 = 56 px or lower */
-.more-buttons { display: flex; gap: 8px; }
-.more-buttons:first-child { margin-top: 48px; }
+/* Keep the controls outside the canvas, so they cannot cover the nodes below them. */
+.more-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 16px;
+  background: var(--paper-deep);
+  border-bottom: 1px solid var(--line-button);
+}
+.more-buttons .button[aria-pressed="true"] { color: var(--signal); border-color: var(--signal); }
 .more-button { background: var(--paper-deep); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* A notice over the picture (a layout on its way, a layout that failed): top left, above the React Flow layer, on the
    backing of the panels */
@@ -308,6 +372,7 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
   border: 0; background: none; opacity: 0; pointer-events: none;
 }
 .label {
+  margin: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -350,8 +415,8 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
   background: none;
 }
 /* The title has the ground behind it, so that an edge that enters the frame passes behind the text, not through it */
-.node-heading { display: flex; justify-content: space-between; align-items: center; gap: 4px; min-width: 0; }
-.frame .node-heading { margin: 6px 12px 0; }
+.node-heading { display: flex; justify-content: space-between; align-items: center; gap: 4px; min-width: 0; margin-inline: -1px; }
+.frame .node-heading { margin: 6px 11px 0; }
 .frame-title { background: var(--paper); color: var(--ink); }
 .marks {
   display: flex;
@@ -533,3 +598,60 @@ button.list-row:hover, .change-list summary:hover { background: var(--paper-lift
 .hljs-keyword, .hljs-literal { color: var(--line); }
 .hljs-string, .hljs-regexp { color: var(--signal); }
 .hljs-comment, .hljs-doctag { color: var(--ink-soft); }
+
+/* Keep the comparison and graph controls together when a second row is needed. */
+@media (max-width: 1099px) {
+  .header {
+    grid-template-columns: 128px minmax(145px, 1fr) minmax(0, 1fr) auto;
+    grid-template-areas: "project search crumbs crumbs" "compare compare compare actions";
+    padding-block: 6px;
+  }
+  .base-picker { max-width: min(230px, 24vw); min-width: 0; }
+  .summary { gap: 12px; }
+  .summary-name { max-width: 18vw; }
+  .summary-line { flex-wrap: wrap; gap: 2px 12px; white-space: normal; overflow-wrap: anywhere; }
+  .strip, .more-buttons { padding-inline: 10px; }
+  .app { --panel-width: min(420px, 45vw); --list-width: min(275px, 32vw); }
+}
+@media (max-width: 767px) {
+  .header {
+    grid-template-columns: 124px minmax(0, 1fr);
+    grid-template-areas: "project search" "crumbs crumbs" "compare compare" "actions actions";
+    gap: 4px;
+  }
+  .header-actions { justify-content: space-between; }
+  .changes-bar, .header-actions { gap: 4px; }
+  .changes-bar .base-picker { flex: 1; max-width: none; }
+  .header .button, .summary .button { padding-inline: 6px; }
+  .search-box { position: static; }
+  .search-popup { top: 46px; left: 10px; max-width: calc(100vw - 20px); }
+  .search-hit { gap: 6px; padding-inline: 8px; }
+  .summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .summary-lines { grid-column: 1 / -1; grid-row: 2; max-height: 16vh; overflow-y: auto; }
+  .summary-name { min-width: 0; max-width: none; }
+  .summary-line strong { font-size: var(--size-base); }
+  .summary-actions { gap: 4px; }
+  .strip { padding-block: 6px; }
+  .app { --list-width: min(235px, 42vw); --panel-width: min(410px, 100vw); }
+  .code-panel { position: absolute; inset: 0 0 0 auto; z-index: 12; padding-inline: 12px; }
+  .more-buttons { gap: 4px; }
+}
+@media (max-width: 440px) {
+  .header, .strip { font-size: var(--size-small); }
+  .header .button { padding-inline: 4px; }
+  .summary { grid-template-columns: minmax(0, 1fr); }
+  .summary-actions { justify-self: start; margin-left: 0; }
+  .header-actions, .changes-bar { flex-wrap: wrap; }
+  .health { margin-left: auto; }
+  .base-picker { width: 78px; }
+  .workspace { flex-direction: column; }
+  .change-list { width: 100%; max-height: 32%; border-bottom: 1px solid var(--line-button); }
+  .change-list ~ .workspace-alerts { left: 12px; top: calc(32% + 8px); }
+  .code-panel { inset: 0; }
+  .more-button { padding-inline: 5px; font-size: var(--size-small); }
+}
+@media (pointer: coarse) {
+  .header :is(input, select, button), .search-hit, .health-items a, .health-list summary,
+  .summary-actions button, .more-buttons button { min-block-size: 44px; }
+  .search-hit { align-items: center; }
+}

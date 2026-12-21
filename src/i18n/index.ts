@@ -24,6 +24,25 @@ export interface Messages {
   usage: string
   badArguments(detail: string): string
   missingQuery: string
+  unknownCommand(command: string, commands: string[]): string
+  suggestions(names: string[]): string
+  misplaced(flag: string, command: string): string
+  progress: Record<"scan" | "program" | "nodes" | "entrypoints" | "edges", string>
+  diagnostics: {
+    syntax: string
+    syntaxAt(file: string, line: number, column: number, code: number, detail: string): string
+    ignore(mask: string): string
+    profile(path: string): string
+    folders(total: number, largest: string[]): string
+    skipped(path: string, reason: string): string
+    incomplete(detail: string, earlier: boolean): string
+    more(n: number): string
+    read: string
+    readers: string
+    dataSources: string
+    importSites: string
+    typeOnly: string
+  }
   server: {
     noEarlierCode: string
     badBase: string
@@ -131,6 +150,12 @@ export interface Messages {
     kinds: Record<"function" | "method" | "class" | "module" | "file", string>   // the word for what a node or a file is
     keyPlan: string
     searchResults: string
+    searchCount(count: number): string
+    nextItems(n: number): string
+    scanWarnings: string
+    compactBeam: string
+    compactHint: string
+    currentBeam: string
     codeOf(name: string): string                 // the accessible name of the code panel
     closePanel: string
     loadingCode: string

@@ -8,7 +8,7 @@ import xml from "highlight.js/lib/languages/xml"
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react"
 import { baseId } from "../../../src/core/changes/baseId.js"
 import { lineDiff } from "../../../src/core/changes/lineDiff.js"
-import type { GraphIndex } from "../../../src/core/graph/index.js"
+import { directImporters, displayName, type GraphIndex } from "../../../src/core/graph/index.js"
 import type { ChangeReport, NodeSource } from "../../../src/core/model.js"
 import { messages as m } from "../../../src/i18n/index.js"
 import { fetchEarlierSource, fetchSource } from "../api.js"
@@ -111,7 +111,7 @@ function ChangedTabs({ index, id, answer, changes, onSelect, what, children }: V
   }
   return (
     <>
-      <div className="panel-tabs" role="tablist" aria-label={m.ui.codeOf(index.nodeById.get(id)!.name)} onKeyDown={move}>
+      <div className="panel-tabs" role="tablist" aria-label={m.ui.codeOf(displayName(index.nodeById.get(id)!))} onKeyDown={move}>
         {(["code", "changes"] as const).map(key => (
           <button key={key} type="button" role="tab" id={prefix + key} data-testid={`tab-${key}`}
             aria-selected={active === key} tabIndex={active === key ? 0 : -1} onClick={() => setActive(key)}>
@@ -133,6 +133,9 @@ function CodeBody({ index, id, answer, onSelect, what }: ViewProps & { what: Wha
   const node = index.nodeById.get(id)!
   const near = useMemo(() => neighbours(index, id), [index, id])
   const sites = useMemo(() => notCountedSites(index, id), [index, id])
+  const imports = useMemo(() => directImporters(index, [id]), [index, id])
+  const readers = near.callers.filter(n => n.readsData)
+  const sources = near.callees.filter(n => n.readsData)
   return (
     <>
       <p className="panel-signature">{node.signature}</p>
@@ -144,8 +147,24 @@ function CodeBody({ index, id, answer, onSelect, what }: ViewProps & { what: Wha
       {answer.status === "failed" && <p className="panel-note" role="alert">{m.ui.codeFailed(answer.message)}</p>}
 
       {what?.status === "rewired" && <CallChanges calls={what.calls} onSelect={onSelect} />}
-      <NeighbourList title={m.callersTitle} list={near.callers} onSelect={onSelect} />
-      <NeighbourList title={m.calleesTitle} list={near.callees} onSelect={onSelect} />
+      <NeighbourList title={m.callersTitle} list={near.callers.filter(n => !n.readsData)} onSelect={onSelect} />
+      <NeighbourList title={m.calleesTitle} list={near.callees.filter(n => !n.readsData)} onSelect={onSelect} />
+      {readers.length > 0 && <NeighbourList title={m.diagnostics.readers} list={readers} onSelect={onSelect} />}
+      {sources.length > 0 && <NeighbourList title={m.diagnostics.dataSources} list={sources} onSelect={onSelect} />}
+      {imports.length > 0 && (
+        <section className="panel-section">
+          <h3 className="panel-heading">{m.diagnostics.importSites} ({imports.length})</h3>
+          <ul className="panel-list">
+            {imports.map((site, at) => (
+              <li key={at} className="panel-row">
+                <button type="button" className="name-button" onClick={() => onSelect(site.from + "#<module>")}>
+                  {site.from}:{site.line}{site.typeOnly && ` (${m.diagnostics.typeOnly})`}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {node.externalCalls.length > 0 && (
         <section className="panel-section">
           <h3 className="panel-heading">{m.externalCallsTitle}</h3>
@@ -179,12 +198,13 @@ export function CodeView(props: ViewProps) {
   const report = changes?.report
   const what = useMemo(() => report?.base ? whatChanged(report, index, id) : null, [report, index, id])
   if (!node) return null
+  const title = displayName(node)
   const body = <CodeBody {...props} what={what} />
   const source = answer.status === "ready" ? answer.source : undefined
   return (
-    <aside className="code-panel" data-testid="code-panel" aria-label={m.ui.codeOf(node.name)}>
+    <aside className="code-panel" data-testid="code-panel" aria-label={m.ui.codeOf(title)}>
       <header className="panel-head">
-        <h2 className="panel-name" title={node.name}>{node.name}</h2>
+        <h2 className="panel-name" title={title}>{title}</h2>
         <button type="button" className="button panel-close" aria-label={m.ui.closePanel} title={m.ui.closePanel} onClick={onClose}>✕</button>
       </header>
       <p className="panel-place path">{source ? `${source.file}:${source.startLine}-${source.endLine}` : node.file}</p>

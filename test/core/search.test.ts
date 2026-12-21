@@ -23,6 +23,15 @@ test("subsequence", () => expect(hits("crusr")).toEqual(["node:src/user.ts#creat
 test("empty query and module nodes give nothing", () => { expect(hits("")).toEqual([]); expect(hits("<module>")).toEqual([]) })
 test("limit", () => expect(search(ix, "e", 2)).toHaveLength(2))
 
+test("browser search accepts a pasted entry id or a location without flooding ordinary name searches", () => {
+  const id = "route:GET /api/users"
+  expect(hits(id)).toEqual(["entry:" + id])
+  expect(hits("src\\api.ts:1")).toContain("entry:" + id)
+  expect(hits("api.ts:1")).toContain("node:src/api.ts#recreate")
+  expect(hits("src/user.ts#createUser")).toEqual(["node:src/user.ts#createUser"])
+  expect(hits("user.ts")).toEqual(["file:src/user.ts"])
+})
+
 test("resolveQuery", () => {
   expect(resolveQuery(ix, "src/user.ts#createUser")).toEqual({ status: "found", targets: ["src/user.ts#createUser"] })
   expect(resolveQuery(ix, "createUser")).toEqual({ status: "found", targets: ["src/user.ts#createUser"] })

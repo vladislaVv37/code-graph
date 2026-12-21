@@ -12,7 +12,7 @@ Use `codegraph diff` to see which functions changed since a commit or a saved sn
 
 - Node.js 22.12 or newer, or a 20.x release from 20.19 on.
 - Git is optional. Without it you can compare the project with a saved snapshot.
-- For the graph in the browser: a current Chromium-based browser (Chrome, Edge) and a window at least 1100 px wide.
+- For the graph, use a current Chromium-based browser such as Chrome or Edge. The header wraps on narrow screens.
 - The project you look at is written in JavaScript or TypeScript (`.js`, `.cjs`, `.mjs`, `.jsx`, `.ts`, `.cts`, `.mts`, `.tsx`). It does not have to be built, and nothing in it is run.
 - Install the dependencies of that project first if you can (`npm install`, or what the project uses). The tool works without them. With `node_modules` in place it also reads the type declarations of the packages, so it can tell what a value is in many places where it had only a name to go by. In a benchmark of the original call graph implementation, we indexed an open source monorepo of 840 files and 13 packages three times in each state with Node 24 on Windows 11. With dependencies installed, the unsure links went from 1 520 to 120 and the sure links went from 13 006 to 18 434. Of the 5 430 sure links that are new (2 old ones are gone), 5 005 join two packages of the monorepo, which the tool follows there only through `node_modules`. The count of unresolved method calls fell from 15 228 to 561, mostly because calls into packages are now seen as such, not because that many links were found. Indexing took about 13 seconds instead of 9.
 
@@ -38,7 +38,7 @@ codegraph --help
 
 The examples below are run from the repository folder against the small sample project in it, `test/fixtures/shop`. Put the folder of your project in its place. Without a folder, the current folder is used. Without `npm link`, write `node dist/cli/main.js` where the examples say `codegraph`.
 
-`codegraph --help` prints the list of commands and flags.
+`codegraph help`, `codegraph -h` and `codegraph --help` list the commands and flags. `codegraph -v` and `codegraph --version` print the installed version. A flag that does not apply to the chosen command is an error.
 
 ### serve: the graph in the browser
 
@@ -48,7 +48,7 @@ The examples below are run from the repository folder against the small sample p
 codegraph serve test/fixtures/shop
 ```
 
-It prints the address and opens it in the system's default browser:
+During indexing, `serve` writes progress to standard error. From 50 source files up it also lists up to three of the largest top-level folders before loading TypeScript. This helps you spot unrelated files to exclude with `--ignore`. Once the server is ready it prints the address to standard output and opens the page in the default browser.
 
 ```
 Code Graph is running at http://127.0.0.1:4517 (Ctrl+C to stop)
@@ -84,16 +84,22 @@ Callers:
 
 The summary counts nodes of the graph, not only functions: a method, a class and the top-level code of a file (`<module>`) are nodes too. Here the `4 functions` are `total`, `listItems` and the top-level code of `bin/report.js` and of `server.js`; `In test files: 1` is the top-level code of `test/price.test.js`, counted apart. `Uses` counts the nodes the function reaches in the other direction; the text gives their number, `--json` gives the list.
 
-The callers are all nodes from which a chain of links leads to the function, at any distance. A caller at distance 1 calls it or passes it on as a value (hands it to `map`, registers it as a route handler); the list does not tell the two apart. When the selection is the top-level code of a file that runs code as it is loaded, the top-level code of a file that imports it is a caller at distance 1 as well, and so is a function that loads it in its own body (`require(…)` or `import(…)`); a file runs code as it is loaded when its top-level code calls something or loads a file that does. The number in front of a caller is its distance: the smallest number of links from it to the function, unsure links included unless `--no-unsure` is given. A `?` at the end of a line means that it is reached only through unsure links (see "What it does not see"); a caller without `?` has a path of sure links, which can be longer than the distance shown. At most 30 callers are listed; the counts cover all of them.
+A caller is a node with a path to the selection. At distance 1 it can call the function, pass it to another function or register it as a handler. A module can also have a caller that loads it with an import, `require(…)` or `import(…)`. These load links follow files that execute code on load, including files that only import another such file.
 
-The query is a function name (`priceOf`, `Store.save` or just `save`), a node id (`"src/cart.js#total"`) or an entry point (`"GET /items"`, `bin/report.js`). When a name or a label matches several functions or entry points that stand for different functions (two functions of one name, two routes with one label, a function and an entry point of the same name), the command lists their ids, each with its file and line; run it again with one of them:
+For a file that exports data, try `codegraph blast "src/config.js#<module>"`. A function that reads an imported value gets a `read` link to the file that defines it. The terminal marks direct readers with `(reads data)`. A load from the same node to the same file already carries that dependency. The **Direct import sites** list shows where other files import the module, including unused imports and those marked `type only`. Listing an import by itself does not add a caller. JSON includes all sites in `importers` when present.
+
+The number in front of each caller is the shortest distance to the selection in links, including unsure links unless you pass `--no-unsure`. A `?` means every path uses an unsure link. A sure path can be longer than the distance shown. The terminal lists up to 30 callers and 30 direct import sites. The counts cover the complete result.
+
+Use a function name (`priceOf`, `Store.save` or `save`), a node id (`"src/cart.js#total"`), an entry point label (`"GET /items"`) or a project-relative file path. If several matches lead to different targets, the command lists their ids, files and lines and exits with code 2. Repeat the query with one of those ids. The sample project accepts both of these commands.
 
 ```
 codegraph blast total test/fixtures/shop
 codegraph blast "src/cart.js#total" test/fixtures/shop
 ```
 
-An id is taken as it is. A name and a label are looked up together. What stands for the same functions counts once, and a match whose functions are all part of another match is not listed apart: a function exported from the entry file of a package and its entry point are one match, and the name of an exported class gives its entry point, which stands for the class and all its methods, so the report covers them together.
+An exact node or entry point id wins. Code Graph then checks names and labels together, then file paths, then case-insensitive names and substrings. A path selects the nodes in the file unless an exact name or entry point label already matched. A search for `outer.deep` includes `outer.deep~2` and other declarations with that source name. The full id `src/lib.js#outer.deep~2` selects one. If nothing matches the tool suggests similar names when available.
+
+Matches for the same nodes count once. The entry point of an exported class includes its methods and takes precedence over the class alone. When several affected routes have the same label the report includes the file, line and id of each.
 
 - `--no-unsure` follows sure links only.
 - `--json` prints the whole report as JSON.
@@ -127,10 +133,22 @@ Unresolved method calls  8
 Unresolved imports       0
 References to non-nodes  0
 Skipped files            0
-Time, ms                 425
+Time, ms                 474
+
+Unresolved method calls
+  server.js:4
+  server.js:5
+  server.js:6
+  src/cart.js:3
+  src/items.js:4
+  src/items.js:8
+  src/legacy.js:5
+  src/legacy.js:9
 ```
 
 The rows from "Dynamic calls" to "Skipped files" count what the tool could not follow; "What it does not see" below says what they mean. Their units differ: calls in the code for "Dynamic calls", "Unresolved method calls" and "References to non-nodes" (each call counts, also several on one line), a file and a module path it imports for "Unresolved imports", files for "Skipped files". "Unresolved method calls" counts every method call on a value of unknown type that gave no link, also the calls that could only go into a package or a built-in object (`res.send()`), so it is large in most projects and is not the number of missing links.
+
+The terminal shows up to 20 locations per group. In JSON, `stats.callSites` groups line numbers by file for dynamic calls, unresolved method calls and references to non-nodes. `stats.syntaxErrors` gives the file, line, column, TypeScript error code and message. These fields are omitted when empty. Each item in `stats.unresolvedImports` gives the first line where that file imports the missing path. `skipped` lists skipped files and reasons. A consumer such as `head` can close the output pipe early.
 
 - `--json` prints the whole graph as JSON instead.
 - `--out file` also writes the graph as JSON to that file, relative to the current folder:
@@ -153,7 +171,7 @@ codegraph diff test/fixtures/shop --base shop-graph.json --json
 
 By default, changes in the project folder are compared with `HEAD`. On a clean branch the tool looks for the point where it left the main branch, then tries the first parent of `HEAD`. With just one clean commit the checks run without a comparison. Before the first commit, outside Git or when Git is unavailable, the newest snapshot is the default. If that snapshot cannot be used, Code Graph explains why and runs the checks without it. Choose an older snapshot with `--base`. With no usable base the report shows the checks of the current state alone.
 
-`--base` looks for an existing `.json` file relative to the working directory, then a Git revision, then a snapshot name. Use `snapshot:before` to choose a snapshot called `before` even if a branch has that name. Saved graphs must match the tool and TypeScript versions, schema, ignore masks and detectors. The same `--ignore` masks apply to both sides of a Git comparison.
+`--base` looks for an existing `.json` file relative to the working directory, then a Git revision, then a snapshot name. Use `snapshot:before` to choose a snapshot called `before` even if a branch has that name. Saved graphs must match the tool and TypeScript versions, schema, ignore masks and detectors. The same `--ignore` masks apply to both sides of a Git comparison. The default detectors now include `next`. For a graph saved before this change, create a new snapshot with this version or compare against a Git commit.
 
 An abridged example from a project with layer rules follows.
 
@@ -179,6 +197,8 @@ Layer rules: 3 layers from codegraph.config.json
 
 `Calls changed` means a node kept its own text but its sure outgoing calls or references changed. `Affected` combines added, changed and rewired nodes in one blast radius. A caller reached from two targets counts once. As in `blast`, the counts include top-level code. `tests` counts nodes in test files separately from `functions`. A file that stopped or started being read gets a file status instead of a list of removed or added functions. Links to and from that file are left out of the comparison too.
 
+If the parser reports a syntax error, you can still explore the code it recovered. The comparison warns about the error and leaves that file's nodes and their links out of both sides of the change list. Fix the syntax and refresh before drawing conclusions about missing calls.
+
 The terminal shows at most 20 rows per section. `--all` expands those sections, lists earlier findings and gives the reason for each uncertain no-callers finding. `--json` prints the complete change report. Exit code `0` means a report was produced, even with findings or without a base. Code `1` signals an error such as invalid layer rules. Code `2` means the requested base was missing or incompatible.
 
 ### snapshot
@@ -195,9 +215,9 @@ codegraph snapshot test/fixtures/shop --delete-all
 
 Omit `--name` for a local timestamp. Names may have up to 40 ASCII letters, digits, dots, dashes or underscores. `--list` shows names, times and the folder. `--delete <name>` removes one snapshot, and `--delete-all` removes all snapshots of that project. These operations are mutually exclusive. Exit code `0` means success, `1` signals an error including an invalid or taken name, and `2` means the name given to `--delete` was missing.
 
-### --ignore, for every command
+### Ignore masks
 
-Use `/` in `--ignore` masks on all platforms, including Windows. `--ignore <glob>` leaves out the files and folders the mask matches. The mask is matched against paths from the project folder, such as `src/legacy/**`. Repeat the flag for several masks, and put the mask in quotes so that the shell does not expand it.
+Use `--ignore <glob>` when indexing, serving, querying, comparing or saving a snapshot. The mask matches project-relative paths and accepts either slash direction. Both `src/legacy/**` and `src\legacy\**` work. Repeat the flag to add masks and quote each one. A warning identifies masks that matched no paths during the scan. A parent folder or an earlier exclusion may already have removed the files.
 
 ```
 codegraph index test/fixtures/shop --ignore "test/**"
@@ -205,12 +225,15 @@ codegraph index test/fixtures/shop --ignore "test/**"
 
 ## The screen
 
+The header and browser tab show the project folder name. On a narrow screen, controls wrap onto extra rows. Long frame titles keep the file name or shorten its middle. Hover over a title for the full path.
+
 - **Click** a function, a file, a folder or an entry point: everything outside its blast radius goes into shadow, and the strip under the header shows the summary (`Affected: 3 entry points and 4 functions`, `In test files: 1`, `Uses: 2 functions`). Click an empty place to clear it.
 - In the overview, **double click a file or a folder** to open or close it. When a project has more than 40 files, the first view shows folders.
-- **Double click a function** to open the code panel: its code, its callers and the functions it calls (click a name to select it), its calls into packages and an `Open in VS Code` link. A function that passes this one on as a value is listed among the callers too; a name carries `?` only when every link between the two is unsure. If the file changed after indexing, the panel says so and offers Refresh.
-- **Search**: `/` or Ctrl+K moves to the search field. Type part of the name of a function, a file or a route, move through up to 12 hits with the arrow keys and press Enter. A function or an entry point opens its full beam, a file is selected in the overview; what you picked is brought into sight, also when you pick it a second time. An entry point with more than 40 functions is selected in the overview, like a file.
-- **Esc** closes the code panel; the next Esc clears the selection.
-- **Show full beam** draws only the selection, what leads to it and what it uses. A node `N more above` or `N more below` adds the next 40 nodes when you click it, the nearest first, and keeps the count of what is still hidden; the same two buttons stay in the top left corner of the canvas, so they are in reach when the node itself is outside the window. `Overview` in the header goes back. The button works while the selection has at most 40 nodes.
+- **Double click a function** to open the code panel and see its source, direct neighbours, external calls and an **Open in VS Code** link. Click a neighbour to select it. A function that passes another one as a value appears among its callers. A `?` means all links between the two are unsure. The panel lists data readers, data sources and direct import sites separately. If the file changed after indexing the panel offers **Refresh**.
+- Press **/** or **Ctrl+K** to search for a function, file or route. You can also paste a node or entry point id or a location such as `server.js:4`. Search shows the total and loads another 40 results as you scroll or navigate with the arrow keys, Page Up or Page Down. Press Enter to select a hit. A function or an entry point opens its beam. Files and entry points with more than 40 nodes open in the overview. Picking the same result again brings it back into view.
+- **Esc** dismisses the open search results or health list. With those closed it closes the code panel, then clears the selection on the next press.
+- **Show full beam** draws the selection, what leads to it and what it uses. The button is disabled when that beam is already open or the selection has more than 40 nodes. Click **N more above** or **N more below** to show the next 40 nodes on that side. The same buttons stay within reach above the graph. **Overview** takes you back.
+- **Compact view** opens automatically when the first page has more than 12 nodes and at least 24 unsure links between them. It starts with the targets and their nearest neighbours, normally 12 nodes in all. It keeps sure links between visible nodes and a shortest visible path in each direction, hiding extra dashed links. Turn it off to restore the usual first page and all its links. You can also turn it on manually for a full page of 40 nodes with up to 12 targets. The summary always covers the full result.
 - **Sure links only** computes the shadow and the summary from sure links alone. In the full beam the unsure links, and what is reached only through them, leave the canvas as well. In the overview they stay drawn: a dashed link between two nodes that are still lit is then not part of the result, and the number on a link between files still counts its unsure links.
 - **Hide tests** takes test files off the canvas and out of the search.
 - **Collapse all** closes the files and folders you opened and the extra nodes of a beam.
@@ -218,18 +241,18 @@ codegraph index test/fixtures/shop --ignore "test/**"
 
 The marks:
 
-- A solid link is a sure one: the tool found the declaration the call refers to. A **dashed link** marks a possible target. The tool matched the method by name alone or found a possible implementation in a class that extends or implements the declared type, or in an object literal typed for it or a derived interface. A link between two files or folders is dashed only when every link it stands for is unsure.
+- A solid link represents a call or reference the tool could resolve, a module load or a data read. A **dashed link** marks a possible target. The tool matched the method by name alone or found a possible implementation in a class that extends or implements the declared type, or in an object literal typed for it or a derived interface. A link between two files or folders is dashed only when every link it stands for is unsure.
 - A **number on a link** is how many links of the graph it stands for: a link between two files or folders joins all the links between their functions.
 - The **number of functions on a file** counts its functions, methods and classes, not its top-level code; the summary counts the top-level code of a file as well.
 - The **warning sign** on a function means it makes dynamic calls (`obj[name]()`, `eval`, `require(variable)`), whose target cannot be determined; hold the pointer on it to see how many. Method calls that gave no link for want of a type do not set it.
 - `▶` marks an entry point, and on a file, how many entry points it holds.
-- The **health badge** at the right of the header shows `✓` or `⚠` with the number of warnings: imports that were not found, references to values that are not functions of the graph, skipped files. Click it for unresolved import paths and warning counts. For skipped paths and reasons, see `skipped` in `codegraph index --json`. It counts neither the dynamic calls nor the method calls that gave no link, so `✓` says that there is no warning of these three kinds, not that every call was followed.
+- The **health badge** counts syntax errors, unresolved project imports, references to non-nodes, skipped files, unmatched ignore masks and excluded browser profiles. Click it for details, including paths, reasons and available line numbers. Click a source location to open it in VS Code. The list also includes dynamic calls and unresolved methods. These two categories do not affect the badge count. A `✓` can still appear when calls went unresolved.
 
 ### What changed
 
 After the first picture appears, Code Graph makes the same comparison as `codegraph diff`. **Changes 12** might mean seven added, changed, moved or removed nodes and five new findings. Changes to calls count as node changes too. A node counts once even when both its text and its calls changed. File and entry point counts are separate. Without an earlier state the button reads **Findings** and counts all findings in the current graph.
 
-- **Choose an earlier state** next to the button. The screen keeps the chosen commit or snapshot across **Refresh**, even if `HEAD` moves. Pick another one or choose **Default** to let the tool decide again. After the first refresh you can also compare with the graph at the start of this server session.
+- **Choose an earlier state** next to the button. This changes the comparison and its marks. **Overview** continues to show the current project. Open **Changes** to inspect the difference. The screen keeps your choice across **Refresh**, even if `HEAD` moves. Pick **Default** to let the tool decide again. After the first refresh you can also compare with the graph from the start of this server session.
 - **Save snapshot** saves the graph the server has now and adds it to the list. If you edited files since the last indexing, press **Refresh** first.
 - Press **Changes** to see the combined blast radius and a view of the added and changed nodes, including those whose calls changed. The view starts with 40 nodes, giving priority to findings. **N more changes** adds the next 40. A last node left on its own joins the preceding group. Pick a function to see its own radius. **Overview** takes you back to the files with the marks still on them.
 - A green `+` marks an addition. A yellow `~` marks a change to the text (filled badge) or to calls alone (outline). A `→` marks a move and a `−` in the list marks a removal. A dashed border and `∅` mark a function for which the check found no caller or only uncertain evidence of use. A pink `!` marks an import cycle, a broken layer rule or a missing import. Green links in **Changes** are new. Pink links in **Overview** point out imports in a cycle.
@@ -247,17 +270,20 @@ The graph comes from reading the source, not from running it. To trust the numbe
 - **A function that reaches the call as a value** gives no link: one returned by a hook or a factory (`const t = useLabels(); t()`), a closure, a value from React context, a variable that gets its function in a later assignment or by a condition (`const f = a ?? b; f()`). The health badge counts such calls under "References to non-nodes"; a value read with React's own `useContext` is not counted. The wrappers described under "Where a sure link says more than the code does" are the exception.
 - **CommonJS** (`require`, `exports`, `module.exports`) is followed in `.js` and in `.ts` files, with these exceptions: an object made with `new` from a required class (its methods are matched by name), the value a call returned (`require("./db").open().get()`), `Object.assign(module.exports, …)`, chained assignments (`exports.a = exports.b = fn`, `module.exports = exports = fn`), exports under a computed key (`exports[name] = fn`), and names taken apart from a variable that holds a required module (`const m = require("./x"); const { a } = m`).
 - **Methods of an unnamed class** (`new class { … }`) and of an object returned by a function that is not itself in the graph, such as one called on the spot (`(() => ({ run() {} }))()`), are not functions of the graph: a call to one gives no link. The health badge counts such calls under "References to non-nodes". The methods of an object returned by a named function are in the graph.
-- **The `exported` field** of a function in the JSON graph and the entry points of the kind `export` read ES exports and the CommonJS exports of `.js` files. CommonJS exports written in a `.ts` file do not count there.
+- **Named callbacks** passed to calls or constructors and those in object properties or arrays can have their own nodes. A handler written as `function listUsers() {}` on a route is searchable both as `listUsers` and by its route name. A name such as `factory` in `module.exports = function factory() {}` is also preserved. JSON uses `declaredName` when the declaration and binding names differ. An anonymous callback without a node contributes its calls to the enclosing node.
+- **Data dependencies** use the defining module as the target. Changing one constant in a file can therefore flag readers of other constants in the same file. Code Graph follows resolvable reads through imports, re-exports and common `require` forms. It cannot trace every value through assignments, complex expressions or runtime keys.
+- **The `exported` field** of a function in the JSON graph and the entry points of the kind `export` use ES exports and the CommonJS exports of `.js` files. CommonJS exports written in a `.ts` file do not count there.
 - **Only the root config file and the files it `extends`** are read: path aliases defined only in a config file that the root one points to with `references`, or in a subfolder, give no link. An import through such an alias is reported as not found when the alias starts with `@/`, `~/` or `#`; an alias of another shape (`@lib/util`) looks like the name of a package: the call is listed among the calls into packages, and nothing counts it as a warning. A `paths` alias that resolves to a file outside the project folder can have neither a graph link nor a missing-import warning.
-- **Routes are found by the shape of the call.** Outside test files, a call `x.get("/path", handler)` counts as a route when the path is written as a string that starts with `/` and at least one handler is a function of the project, named or written in place; so do `post`, `put`, `patch`, `delete`, `options`, `head` and `all`. A route whose path is put together at run time, or whose only handler comes from a package (`app.get("/files", express.static("public"))`), is not found. A call of the same shape that is no route counts too: a request mock such as MSW's `http.get("/api/user", resolver)`, or `map.get("/key", fallback)` with a function of the project as the second argument. The `ignore` and `testFiles` masks of `codegraph.config.json` take such files out.
-- **A script is a file that is run directly:** one named in `bin` or after `node`, `tsx` or `ts-node` in a script of `package.json`, one that starts with a `#!` line that names node, one that runs code when it is loaded and from which no other file imports a value (an import marked as types does not count), or one in a `bin` or `scripts` folder that no file imports at all. Test files and the config and setup files of tools (`*.config.*`, `jest.setup.*`, `vitest.setup.*`, `setupTests.*`, names that start with a dot) are not scripts. An import is marked as types when it is written `import type` or `export type … from`, or when every name in it carries `type` and `verbatimModuleSyntax` is off; an import of an interface without the mark counts as an import of a value.
-- **Frameworks that find code by file name or by decorator give no entry points.** The tool finds routes of the Express shape, scripts, the exports of a package and the entry points you list in `codegraph.config.json`. It does not know that Next.js runs the pages and route handlers under `app/` and `pages/`, or that NestJS calls the methods of a class marked `@Controller`. A file can still qualify as a script if it runs code at the top level. A regular import from a test counts when deciding whether a file is a script. Until the tool has detectors for these frameworks, list such functions in `entryPoints` of `codegraph.config.json`.
+- **Express-style routes** are recognized by the shape of the call. Outside tests, `x.get("/path", handler)` qualifies when the path is a literal starting with `/` and at least one handler is a project function. This also applies to `post`, `put`, `patch`, `delete`, `options`, `head` and `all`. The detector follows static prefixes on mounted routers, including chains such as `Router().use("/api", router)`. Runtime paths and handlers supplied entirely by packages can be missed. A mock with the same shape, or `map.get("/key", fallback)` with a function as fallback, can count as a route.
+- **Script entry points** include files named in `bin`, files run by `node`, `tsx` or `ts-node` in package scripts, and files with a Node shebang. A file that runs code when loaded also qualifies if no other non-test file imports it at runtime. A file under `bin/` or `scripts/` qualifies if no other non-test file imports it at all. Test files and tool configuration or setup files are excluded. Imports from tests stay in the graph. `import type` and `export type` disappear at build time. A declaration with every name marked `type` counts as type-only unless `verbatimModuleSyntax` is on. An interface imported without that mark counts as a value import.
+- **Next.js** detection uses a Next dependency, a Next config file or a recognizable HTTP handler export in an App Router file. It looks for named HTTP handlers in `app/**/route.*`, default page exports in `app/**/page.*` and `pages/`, and default API handlers under `pages/api/` (labelled `ALL`). It also checks the `src/` forms, keeps dynamic segments and omits route groups. Files under these framework folders or `components/` are excluded from automatic script detection unless explicitly launched. Custom extensions, rewrites and decorator-based frameworks such as NestJS need manual entries in `codegraph.config.json`.
+- **Package entry points** use literal paths in `main`, `module`, and `exports`. A package without those fields can expose `index.js`. Code Graph reads the root manifest and workspace packages matched by npm or Yarn `workspaces`, or by a simple top-level `packages` list in `pnpm-workspace.yaml`. Exclusion patterns beginning with `!` are supported. Without a workspace list it checks `packages/*`. Complex YAML and wildcard export targets are outside these rules. Discovering a package entry point and resolving a call across packages are separate steps.
 - **A monorepo loses the links between its packages when an import by package name does not lead to their source.** Packages of one repository that import each other by package name (`import { add } from "@acme/math"`) are joined by the package manager through `node_modules`. The tool follows such an import when it ends at a source file of the project: the dependencies are installed, and the `package.json` of the imported package (`exports`, `types`, `main`) points at its sources, directly or under a condition named in `customConditions` of the root `tsconfig.json`. In the other cases, without `node_modules` or with a `package.json` that points at a build (the folder `dist` is never read), the import looks like an import of any outside package: a call through it gives no link and is listed among the calls into packages, and nothing counts it as a warning. Then map the names with `paths` in the root `tsconfig.json`.
-- **The picture has limits.** The tool lays out at most 40 nodes by itself (functions, or files and folders in the overview). In the overview the rest stays in closed folders; in an expanded file and in a beam it is folded into "more" nodes. Some things come on top of the 40. The top level of a project is always drawn whole: a project with more than 40 files and folders directly in its folder draws all of them. A folder you open draws all its files, every file you expand draws up to 40 of its functions on top (41 when only one more would be left), and a click on a "more" node of a beam adds the next 40 nodes. The frames of the files and the entry points are drawn as well, however many there are. On two open source projects of 662 and 840 files, the full beam of 40 functions was about 5 200 and 5 500 px wide: two and a half windows 1280 px wide at the zoom it opens at. The map in the corner moves the view. A dense folder or a big file opened by hand is not a readable picture: such folders were 7 000 to 21 000 px wide, and the layout of the largest such views, timed apart from the page, took 1 to 4.5 seconds. The way to a function there is the search and the beam.
+- **The picture has limits.** The usual first page has a budget of 40 nodes, or 12 in compact view. In the overview the rest stays in closed folders; in an expanded file and in a beam it is folded into "more" nodes. Some things come on top of the 40. The top level of a project is always drawn whole: a project with more than 40 files and folders directly in its folder draws all of them. A folder you open draws all its files, every file you expand draws up to 40 of its functions on top (41 when only one more would be left), and a click on a "more" node of a beam adds the next 40 nodes. The frames of the files and the entry points are drawn as well, however many there are. In a benchmark of the original view on two open source projects of 662 and 840 files, the full beam of 40 functions was about 5 200 and 5 500 px wide: two and a half windows 1280 px wide at the zoom it opens at. The map in the corner moves the view. A dense folder or a big file opened by hand is not a readable picture: such folders were 7 000 to 21 000 px wide, and the layout of the largest such views, timed apart from the page, took 1 to 4.5 seconds. The way to a function there is the search and the beam.
 
 ### Where a sure link says more than the code does
 
-A solid link says that the tool found the declaration a call refers to. It does not say that the call happens on every run. In these shapes a sure link can go to a function that does not run there, or miss the one that does:
+For a call, a sure link means the tool resolved its target from the source. The target may never run. The following cases can also give an extra link or miss the actual target.
 
 - **A CommonJS export assigned more than once** (`exports.pick = function () { … }` and, under a condition, `exports.pick = function () { … }` again): a call of `pick` from another file gets a sure link to each of the two functions, and "Sure links only" keeps both. An assignment inside a function counts even when nothing calls that function. In a `.js` file one mix still loses a caller: with `module.exports = impl` in one place and `module.exports = require("./other")` in another, a call of the exported value gets a link only to what `./other` exports, and `impl` gets none.
 - **A function passed to a wrapper and bound to a name** (`const Fast = memo(Component)`, `const save = asyncHandler(saveUser)`, `export default connect(mapState)(Page)`): a use of the name gets a sure link to every function of the project among the arguments. That fits wrappers that call what they are given. The tool does not read what the wrapper does with its arguments: `const run = keepFirst(a, b)` links a call of `run` to `a` and to `b`, and a factory that never calls its argument still gives a link to it. The rule holds where the name is a variable at the top level of a file, an export or a class field; the same line inside a function gives no link and is counted under "References to non-nodes".
@@ -271,7 +297,7 @@ A solid link says that the tool found the declaration a call refers to. It does 
 - The tool can match a file moved whole or a function whose text has a unique match. The declaration name is part of a function's text, so a rename alone can appear as a removal and an addition. Repeated names can be ambiguous when both the text and the order change.
 - **No callers found** describes what the tool could follow in this project. Another project, a framework or a dynamic call may still use the function. The check skips methods and object members. Calls inside an anonymous callback without a node are attributed to its enclosing node.
 - **Calls changed** considers only sure calls and references. A change to an unsure link alone does not put the function in that group.
-- A syntax error can change the graph even if you see no warning. Check the project's syntax before relying on a report of lost callers. A change to a constant alone can affect files that read it without changing any call links.
+- A syntax error can leave the graph incomplete. Code Graph reports syntax errors found by the TypeScript parser and leaves affected declarations out of the comparison. Type checking, build errors and runtime behaviour remain outside that check.
 
 ## Privacy
 
@@ -308,16 +334,18 @@ An optional file `codegraph.config.json` in the project folder:
 The first matching `files` or `packages` mask assigns a file or package to a layer, which may use itself and the layers listed in `mayUse`.
 Permissions do not pass along a chain, so here `ui` may use `services` but cannot use `db` or import `pg` directly.
 A file in no layer may use anything, and any file may use it.
-An invalid `layers` rule stops `codegraph diff` with a message naming the layer and field, while malformed entries in the other sections are silently dropped.
+Code Graph rejects unknown top-level options, invalid masks and malformed entries in `entryPoints` during indexing. `ignore` and `testFiles` must be arrays of non-empty strings. The optional `$schema` key is accepted. Layer validation runs during comparison and names the invalid layer or field.
 
 What is always left out:
 
 - the folders `node_modules`, `.git`, `dist`, `build`, `out`, `coverage` and every folder whose name starts with a dot;
 - what the `.gitignore` in the project folder lists;
 - folders reached through a symbolic link or a junction, and files reached through a symbolic link;
-- declaration files (`.d.ts`).
+- declaration files (`.d.ts`, `.d.cts`, `.d.mts`).
 
-The `skipped` list covers `*.min.js`, `.vue` and `.svelte` files, source files over 512 KiB and files the scanner listed but could not read. Other unsupported extensions such as `.astro` are ignored silently.
+The scanner also skips nested Chromium browser profiles identified by a known user data path or paired markers such as `Preferences` and `Extensions/`. The warning names the folder. JSON lists these folders in `stats.profileFolders` and unmatched masks in `stats.unmatchedIgnore`.
+
+The `skipped` list covers `*.min.js`, `.astro`, `.vue` and `.svelte` files, source files over 512 KiB and files the scanner listed but could not read. Code Graph reports unsupported templates because they may contain calls missing from the graph. Other unsupported extensions are ignored.
 
 The tool reads `tsconfig.json`, or else `jsconfig.json`, in the project folder, together with the files it `extends`. Their path aliases and compiler settings are used. What they leave unset gets the tool's own settings: the latest language version, and modules resolved the way a bundler does it. A root config file it cannot read or parse is ignored. Other config files are not read: neither the ones the root file points to with `references` nor the ones in subfolders. Path aliases defined only there give no link ("What it does not see" says which of them are reported).
 

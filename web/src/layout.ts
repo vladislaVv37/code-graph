@@ -25,6 +25,7 @@ const NODE_SIZE = {
 
 const S = NODE_SIZE
 const textWidth = (chars: number, char: number) => Math.ceil(S.paddingX + chars * char)
+export const captionRoom = (width: number = S.maxWidth) => Math.max(6, Math.floor((width - S.paddingX) / S.labelChar))
 const rowWidth = (parts: string[]) =>
   Math.ceil(S.paddingX + parts.reduce((sum, p) => sum + p.length * S.smallChar, 0) + S.gap * (parts.length - 1))
 const capped = (width: number) => Math.min(S.maxWidth, Math.max(S.minWidth, width))
@@ -371,6 +372,69 @@ function cornerIn(parentOf: Map<string, string | undefined>, boxes: Record<strin
     at = parent !== undefined && parentOf.has(parent) ? parent : undefined    // as toElkGraph: a missing parent means the root
   }
   return { x, y }
+}
+
+/** Counts and change signs share the same space on an edge. */
+export function edgeLabel(edge: CanvasModel["edges"][number]): string | undefined {
+  const count = edge.count > 1 ? String(edge.count) : ""
+  return edge.mark ? m.ui.changeSign[edge.mark] + (count ? " " + count : "") : count || undefined
+}
+
+interface LabelPoint extends Point { leader?: Point }
+
+/** The point at a given distance from the start of a polyline, ignoring zero-length segments. */
+function along(points: Point[], lengths: number[], distance: number): Point {
+  for (let i = 0; i < lengths.length; i++) {
+    if (distance <= lengths[i]) {
+      const a = points[i], b = points[i + 1]
+      const t = distance / (lengths[i] || 1)
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+    }
+    distance -= lengths[i]
+  }
+  return points[points.length - 1]
+}
+
+/** Try the middle first, then move along the same line. Only a packed short line needs a leader. */
+export function edgeLabels(model: CanvasModel, layout: CanvasLayout): Map<string, LabelPoint> {
+  const positions = new Map<string, LabelPoint>()
+  const labelled = model.edges.filter(edge => edgeLabel(edge))
+  if (!labelled.length) return positions
+  const parents = parentsOf(model)
+  const occupied: Box[] = []
+  for (const node of model.nodes) {
+    const at = cornerIn(parents, layout.boxes, node.id)
+    if (!at) continue
+    const box = layout.boxes[node.id]
+    const frame = (node.type === "file" || node.type === "folder") && node.expanded
+    occupied.push({ ...at, width: box.width, height: frame ? S.frameTitle : box.height })
+  }
+  for (const edge of labelled) {
+    const points = layout.routes[edge.id]
+    if (!points || points.length < 2) continue
+    const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y))
+    const half = lengths.reduce((sum, n) => sum + n, 0) / 2
+    const width = Math.ceil(edgeLabel(edge)!.length * S.smallChar) + 14
+    const place = (point: LabelPoint) => {
+      const x = point.x - width / 2, y = point.y - 11
+      if (occupied.some(b => x < b.x + b.width && x + width > b.x && y < b.y + b.height && y + 22 > b.y)) return false
+      occupied.push({ x, y, width, height: 22 })
+      positions.set(edge.id, point)
+      return true
+    }
+    const middle = along(points, lengths, half)
+    if (place(middle)) continue
+    for (let delta = Math.max(12, half / 48); delta < half; delta += Math.max(12, half / 48)) {
+      if (place(along(points, lengths, half - delta)) || place(along(points, lengths, half + delta))) break
+    }
+    if (positions.has(edge.id)) continue
+    for (let step = 1; ; step++) {
+      const dy = step * 22, dx = step * width
+      if (place({ ...middle, y: middle.y - dy, leader: middle }) || place({ ...middle, y: middle.y + dy, leader: middle })
+        || place({ ...middle, x: middle.x - dx, leader: middle }) || place({ ...middle, x: middle.x + dx, leader: middle })) break
+    }
+  }
+  return positions
 }
 
 /** The top left corner of a node in canvas coordinates, or undefined when the layout has no box for it. */

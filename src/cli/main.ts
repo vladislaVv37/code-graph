@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
+import type { Writable } from "node:stream"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { BaseError, baseErrorText, comparisonBases, loadBase, noBaseWarnings, resolveBaseArg, warningTexts, type LoadedBase } from "../core/bases.js"
 import { buildReport } from "../core/changes/report.js"
 import { shortTime } from "../core/changes/titles.js"
 import { blastRadius, blastReport } from "../core/graph/blast.js"
+import { analysisWarnings, scanWarnings } from "../core/graph/diagnostics.js"
 import { buildIndex } from "../core/graph/index.js"
-import { resolveQuery } from "../core/graph/search.js"
-import { indexProject } from "../core/indexer/indexProject.js"
+import { resolveQuery, search } from "../core/graph/search.js"
+import { indexProject, readToolVersion } from "../core/indexer/indexProject.js"
 import { readLayerRules } from "../core/indexer/projectConfig.js"
 import type { Graph } from "../core/model.js"
 import {
@@ -24,6 +26,7 @@ import { openBrowser } from "./open.js"
 export interface CliIO {
   stdout(text: string): void
   stderr(text: string): void
+  progress?(text: string): void
   cwd: string
   /** `serve` runs until this signal aborts. */
   signal?: AbortSignal
@@ -43,7 +46,16 @@ const OPTIONS = {
   "no-open": { type: "boolean" },
   "no-changes": { type: "boolean" },
   port: { type: "string" },
-  help: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+} as const
+
+const FLAGS: Record<string, readonly string[]> = {
+  serve: ["no-open", "no-changes", "port", "ignore"],
+  index: ["out", "json", "ignore"],
+  blast: ["json", "no-unsure", "ignore"],
+  diff: ["base", "all", "json", "ignore"],
+  snapshot: ["name", "list", "delete", "delete-all", "ignore"],
 } as const
 
 /** The built web app: `dist/web` in the tool's own package root, two folders up from src/cli and from dist/cli. */
@@ -61,16 +73,31 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     return 1
   }
   const { values, positionals } = parsed
-  if (values.help) {
+  if (values.help || positionals[0] === "help") {
     io.stdout(m.usage)
     return 0
   }
 
-  const command = ["serve", "blast", "index", "diff", "snapshot"].includes(positionals[0] ?? "") ? positionals.shift()! : "serve"
+  if (values.version) {
+    io.stdout(readToolVersion())
+    return 0
+  }
+  const first = positionals[0]
+  const explicit = first !== undefined && Object.hasOwn(FLAGS, first)
+  const command = explicit ? positionals.shift()! : "serve"
+  if (!explicit && first && /^[a-z][a-z0-9-]*$/i.test(first) && !existsSync(resolve(io.cwd, first))) {
+    io.stderr(m.unknownCommand(first, [...Object.keys(FLAGS), "help"]))
+    return 1
+  }
+  const managesSnapshots = values.list || values.delete !== undefined || values["delete-all"]
+  for (const flag of Object.keys(values)) {
+    if (!FLAGS[command].includes(flag) || (flag === "ignore" && managesSnapshots)) {
+      io.stderr(m.badArguments(m.misplaced(flag, command)))
+      return 1
+    }
+  }
   const snapshotOps = [values.name, values.list, values.delete, values["delete-all"]].filter(x => x !== undefined)
-  if (snapshotOps.length > (command === "snapshot" ? 1 : 0)
-    || (command !== "diff" && (values.base !== undefined || values.all))
-    || (command === "snapshot" && values.json)) {
+  if (snapshotOps.length > 1) {
     io.stderr(m.badArguments(argv.join(" ")))
     return 1
   }
@@ -95,7 +122,7 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   }
 
   if (command === "snapshot") return snapshot(dir, values, io)
-  const graph = loadGraph(dir, values.ignore ?? [], io, m, command === "diff")
+  const graph = loadGraph(dir, values.ignore ?? [], io, m, command)
   if (typeof graph === "number") return graph
   if (command === "diff") return diff(graph, values, io)
 
@@ -134,16 +161,20 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   const resolution = resolveQuery(index, query)
   if (resolution.status === "not-found") {
     io.stderr(m.notFound(query))
+    const hits = search(index, query, 5)
+    if (hits.length) io.stderr(m.suggestions(hits.map(hit => hit.id)))
+    for (const warning of analysisWarnings(graph)) io.stderr(m.changes.warning(warning))
     return 2
   }
   if (resolution.status === "ambiguous") {
     // The id of an entry point does not say where it is (`route:GET /users~2`): every candidate carries its place
     const { candidates } = resolution
-    const idWidth = Math.max(...candidates.map((c) => c.id.length))
+    const idWidth = candidates.reduce((width, c) => Math.max(width, c.id.length), 0)
     const where = (c: (typeof candidates)[number]) => (c.line === undefined ? c.file : `${c.file}:${c.line}`)
     const list = [m.ambiguous(query), ...candidates.map((c) => `  ${c.id.padEnd(idWidth)}  ${where(c)}`)].join("\n")
     if (values.json) io.stderr(list)
     else io.stdout(list)
+    for (const warning of analysisWarnings(graph)) io.stderr(m.changes.warning(warning))
     return 2
   }
   const report = blastReport(index, blastRadius(index, resolution.targets, { includeUnsure: !values["no-unsure"] }))
@@ -175,7 +206,7 @@ function snapshot(dir: string, values: Parsed["values"], io: CliIO): number {
     } else if (values["delete-all"]) {
       io.stdout(c.deletedCount(deleteAllSnapshots(root)))
     } else {
-      const graph = loadGraph(dir, values.ignore ?? [], io, m)
+      const graph = loadGraph(dir, values.ignore ?? [], io, m, "snapshot")
       if (typeof graph === "number") return graph
       const saved = saveSnapshot(root, graph, values.name)
       io.stdout(c.savedSnapshot(saved.name))
@@ -228,16 +259,39 @@ function diff(graph: Graph, values: Parsed["values"], io: CliIO): number {
   }
 }
 
+/** Show the main sources of a large scan before the slower compiler work starts. */
+function scanSummary(paths: readonly string[], m: Messages): string | undefined {
+  if (paths.length < 50) return
+  const counts = new Map<string, number>()
+  for (const path of paths) {
+    const slash = path.indexOf("/")
+    if (slash < 0) continue
+    const folder = path.slice(0, slash)
+    counts.set(folder, (counts.get(folder) ?? 0) + 1)
+  }
+  if (!counts.size) return
+  const largest = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3)
+  return m.diagnostics.folders(paths.length, largest.map(([folder, count]) => `${folder}/ (${count})`))
+}
+
 /** A comparison can have an empty current side after the last file was removed. */
-function loadGraph(dir: string, ignore: string[], io: CliIO, m: Messages, allowEmpty = false) {
+function loadGraph(dir: string, ignore: string[], io: CliIO, m: Messages, command: string) {
   const root = resolve(io.cwd, dir)
   if (!existsSync(root) || !statSync(root).isDirectory()) {
     io.stderr(m.dirNotFound(dir))
     return 1
   }
   try {
-    const graph = indexProject(root, { ignore })
-    if (!allowEmpty && graph.files.length === 0) {
+    const graph = indexProject(root, { ignore, onProgress: command === "serve" ? (stage, paths) => {
+      const summary = paths && scanSummary(paths, m)
+      if (summary) io.progress?.(summary)
+      io.progress?.(m.progress[stage])
+    } : undefined })
+    const empty = !graph.files.length && command !== "diff"
+    const warnings = empty || command === "serve" || command === "snapshot" ? analysisWarnings(graph)
+      : command === "index" ? scanWarnings(graph.stats) : []
+    for (const warning of warnings) io.stderr(m.changes.warning(warning))
+    if (empty) {
       io.stderr(m.noSourceFiles(dir))
       return 1
     }
@@ -258,12 +312,22 @@ function isMain(): boolean {
   }
 }
 
+/** A pipe consumer like head may finish before a large JSON write. Preserve all other I/O errors. */
+export function handleOutputErrors(output: Writable, stop: AbortController): void {
+  output.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") throw error
+    stop.abort()
+  })
+}
+
 if (isMain()) {
   const stop = new AbortController()
+  handleOutputErrors(process.stdout, stop)
   for (const name of ["SIGINT", "SIGTERM"] as const) process.once(name, () => stop.abort())
   const code = await runCli(process.argv.slice(2), {
     stdout: (text) => void process.stdout.write(text + "\n"),
     stderr: (text) => void process.stderr.write(text + "\n"),
+    progress: text => void process.stderr.write(text + "\n"),
     cwd: process.cwd(),
     signal: stop.signal,
   })

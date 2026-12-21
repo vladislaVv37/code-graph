@@ -2,7 +2,7 @@
 import type { NodePairing } from "../../src/core/changes/pair.js"
 import { blastRadius } from "../../src/core/graph/blast.js"
 import { fileView } from "../../src/core/graph/fileView.js"
-import { byCode, type GraphIndex } from "../../src/core/graph/index.js"
+import { byCode, displayName, type GraphIndex } from "../../src/core/graph/index.js"
 import type { BlastNode, BlastRadius, ChangeReport, EntryPoint, GraphEdge, GraphNode, NodeKind, SearchHit } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
 import { marksOf, type FileMark, type Marks, type NodeMark } from "./changes/marks.js"
@@ -18,6 +18,7 @@ export interface CanvasState {
   expandedFolders: string[]
   includeUnsure: boolean
   hideTests: boolean
+  compact?: boolean              // undefined lets a dense beam open in compact view
   extraUp: number                // clicks on "more above" and "more below" in the beam: each draws `budget` more nodes
   extraDown: number
   extraChanges: number
@@ -32,6 +33,7 @@ export type Action =
   | { type: "select"; ids: string[] } | { type: "clear" }
   | { type: "toggleFile"; path: string } | { type: "toggleFolder"; path: string }
   | { type: "showBeam"; targets: string[] } | { type: "overview" } | { type: "changes" }
+  | { type: "setCompact"; value: boolean }
   | { type: "setIncludeUnsure"; value: boolean } | { type: "setHideTests"; value: boolean }
   | { type: "more"; direction: "up" | "down" | "changes" } | { type: "collapseAll"; folders?: string[] }
 
@@ -44,9 +46,10 @@ export function reduce(state: CanvasState, action: Action): CanvasState {
     case "toggleFile": return { ...state, expandedFiles: toggle(state.expandedFiles, action.path) }
     case "toggleFolder": return { ...state, expandedFolders: toggle(state.expandedFolders, action.path) }
     case "showBeam":
-      return { ...state, view: "beam", beamTargets: action.targets, selection: action.targets, extraUp: 0, extraDown: 0, extraChanges: 0 }
+      return { ...state, view: "beam", beamTargets: action.targets, selection: action.targets, compact: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
     case "changes":
     case "overview": return { ...state, view: action.type, beamTargets: [], selection: [], extraUp: 0, extraDown: 0, extraChanges: 0 }
+    case "setCompact": return { ...state, compact: action.value, ...(action.value && { extraUp: 0, extraDown: 0 }) }
     case "setIncludeUnsure": return { ...state, includeUnsure: action.value }
     case "setHideTests": return { ...state, hideTests: action.value }
     case "more":
@@ -67,7 +70,7 @@ export interface CanvasEdge {
   id: string; source: string; target: string; unsure: boolean; count: number; dim: boolean
   mark?: "alert" | "added"; overlay?: true
 }
-export interface CanvasModel { nodes: CanvasNode[]; edges: CanvasEdge[]; radius: BlastRadius | null; totalNodes: number }
+export interface CanvasModel { nodes: CanvasNode[]; edges: CanvasEdge[]; radius: BlastRadius | null; totalNodes: number; compact?: boolean }
 
 type FileRow = ReturnType<typeof fileView>["files"][number]
 
@@ -188,7 +191,7 @@ export function selectionLabel(index: GraphIndex, ids: string[], hideTests: bool
   if (nodes.length === 0) return ""
   const first = nodes[0]
   const loneModule = first.kind === "module" && index.nodesByFile.get(first.file)?.length === 1
-  if (nodes.length === 1 && !loneModule) return first.name
+  if (nodes.length === 1 && !loneModule) return displayName(first)
 
   const picked = new Map<string, number>()      // file path -> how many of its nodes are selected
   for (const node of nodes) picked.set(node.file, (picked.get(node.file) ?? 0) + 1)
@@ -202,7 +205,7 @@ export function selectionLabel(index: GraphIndex, ids: string[], hideTests: bool
       if (inside.length === selected.size && inside.every((id) => selected.has(id))) return `${folder}/`
     }
   }
-  return `${first.name} +${nodes.length - 1}`
+  return `${displayName(first)} +${nodes.length - 1}`
 }
 
 /**
@@ -372,7 +375,7 @@ function buildOverview(index: GraphIndex, state: CanvasState, budget: number, ma
     for (const { node } of ranked.slice(0, drawnCount)) {
       const dim = radius !== null && !beam.has(node.id)
       nodes.push({
-        id: node.id, type: "function", label: node.name, parent: fileId, kind: node.kind, isTest: file.isTest,
+        id: node.id, type: "function", label: displayName(node), parent: fileId, kind: node.kind, isTest: file.isTest,
         dynamicCalls: node.dynamicCalls, isTarget: targets.has(node.id), dim,
       })
       drawn.add(node.id)
@@ -468,6 +471,36 @@ function buildOverview(index: GraphIndex, state: CanvasState, budget: number, ma
   return { nodes, edges: edges.result(), radius, totalNodes: nodes.length }
 }
 
+const COMPACT_SIZE = 12
+const DENSE_UNSURE_LINKS = 24
+
+/** In each direction keep a shortest visible path per node. Keep every sure edge, including entry points.
+ * Only the drawn links change. The graph, code panel, summary and certainty filter still see the entire beam. */
+function compactLinks(edges: CanvasEdge[], targets: Set<string>): CanvasEdge[] {
+  const keep = new Set<CanvasEdge>()
+  const walk = (from: "source" | "target", to: "source" | "target") => {
+    const links = new Map<string, CanvasEdge[]>()
+    for (const edge of edges) {
+      const list = links.get(edge[from])
+      if (list) list.push(edge)
+      else links.set(edge[from], [edge])
+    }
+    const reached = new Set(targets)
+    for (const id of reached) {
+      for (const edge of links.get(id) ?? []) {
+        if (reached.has(edge[to])) continue
+        reached.add(edge[to])
+        keep.add(edge)
+      }
+    }
+    return reached
+  }
+  const below = walk("source", "target"), above = walk("target", "source")
+  const seen = (id: string) => below.has(id) || above.has(id)
+  return edges.filter(edge => !edge.unsure || keep.has(edge) || !seen(edge.source) || !seen(edge.target)
+    || (targets.has(edge.source) && targets.has(edge.target)))
+}
+
 /**
  * The full beam of `beamTargets`: only the functions of the beam, each inside the frame of its file (the whole path is
  * the label), and above them the entry points the beam affects. The summary, the shadow and the mark follow the
@@ -495,12 +528,21 @@ function buildBeam(index: GraphIndex, state: CanvasState, budget: number): Canva
   // Which functions are on the canvas
   const inTests = (id: string) => index.fileByPath.get(index.nodeById.get(id)!.file)?.isTest ?? false
   const [above, below] = [upstream, downstream].map((side) => (state.hideTests ? side.filter((n) => !inTests(n.id)) : side))
-  const shown = new Set<string>(beam.targets)
+  let shown = new Set<string>(beam.targets)
   let nextAbove = 0, nextBelow = 0
   for (let fromAbove = true; shown.size < budget && (nextAbove < above.length || nextBelow < below.length); fromAbove = !fromAbove) {
     if (fromAbove && nextAbove < above.length) shown.add(above[nextAbove++].id)
     else if (!fromAbove && nextBelow < below.length) shown.add(below[nextBelow++].id)
   }
+  // Choose from the ordinary first page, independent of selection, later pages, and the compact toggle itself.
+  let uncertain = 0
+  const dense = shown.size > COMPACT_SIZE && beamEdges.some(edge =>
+    edge.certainty === "unsure" && shown.has(edge.from) && shown.has(edge.to) && ++uncertain >= DENSE_UNSURE_LINKS)
+  // A full page of sure links may also be crowded. Offer the same control, leaving that page open by default.
+  const canCompact = dense || (shown.size === budget && budget > COMPACT_SIZE && beam.targets.size <= COMPACT_SIZE)
+  const compact = canCompact && (state.compact ?? dense)
+  if (compact) shown = new Set([...shown].slice(0, Math.max(beam.targets.size, COMPACT_SIZE)))
+
   // A whole layer of a wide project is hundreds of nodes, which is no picture: a click draws the next `budget` of them
   const grow = (side: BlastNode[], pages: number) => {
     for (const node of side.filter((n) => !shown.has(n.id)).slice(0, pages * budget)) shown.add(node.id)
@@ -546,7 +588,11 @@ function buildBeam(index: GraphIndex, state: CanvasState, budget: number): Canva
   }
   for (const entry of entries) for (const id of entry.nodes) edges.add(entry.id, id, 1, false)
 
-  return { nodes, edges: edges.result(), radius: lit.radius, totalNodes: nodes.length }
+  const links = edges.result()
+  return {
+    nodes, edges: compact ? compactLinks(links, beam.targets) : links, radius: lit.radius, totalNodes: nodes.length,
+    ...(canCompact ? { compact } : {}),
+  }
 }
 
 /**
@@ -583,7 +629,7 @@ function addFrames(index: GraphIndex, shown: Set<string>, lit: Lit, marked: Set<
       const node = index.nodeById.get(id)!
       const dim = lit.radius !== null && !lit.beam.has(id)
       nodes.push({
-        id, type: "function", label: node.name, parent: frame, kind: node.kind, isTest: row.isTest,
+        id, type: "function", label: displayName(node), parent: frame, kind: node.kind, isTest: row.isTest,
         dynamicCalls: node.dynamicCalls, isTarget: marked.has(id), dim,
       })
       if (dim) dimmed.add(id)

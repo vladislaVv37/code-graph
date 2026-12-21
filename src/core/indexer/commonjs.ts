@@ -74,7 +74,7 @@ export function compilerExports(sf: ts.SourceFile, checker: ts.TypeChecker): ts.
 }
 
 /** The expression a declaration holds: `const a = V`, `{ a: V }`, `x.a = V`, `export default V`. */
-function valueOfDeclaration(d: ts.Declaration): ts.Expression | undefined {
+export function valueOfDeclaration(d: ts.Declaration): ts.Expression | undefined {
   if (ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) || ts.isPropertyDeclaration(d)) return d.initializer
   if (ts.isExportAssignment(d)) return d.expression
   const assignment = ts.isBinaryExpression(d) ? d

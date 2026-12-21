@@ -12,6 +12,8 @@ const METHODS = new Set(["get", "post", "put", "patch", "delete", "options", "he
 const MAX_STEPS = 8
 
 type AnonymousFunction = ts.ArrowFunction | ts.FunctionExpression
+// A fluent mount can start at an inline Router() with no variable. Each call site creates its own router.
+type Router = ts.Symbol | ts.CallExpression
 /** A handler as found: a node, or an anonymous function that is claimed once all routes are known. */
 type Handler = { node: GraphNode } | { fn: AnonymousFunction }
 /** `X.name(…)` */
@@ -24,14 +26,14 @@ const isMemberCall = (e: ts.Node): e is MemberCall => ts.isCallExpression(e) && 
 interface RouteSite {
   method: string                    // in capitals
   path: string                      // as written
-  router: ts.Symbol | undefined     // the router variable the route is declared on, when it can be traced
+  router: Router | undefined        // the router the route is declared on, when it can be traced
   handlers: Handler[]
   file: string
   line: number                      // line of the method name
 }
 
 /** `parent.use(prefix, router)`: the router is mounted at `prefix` on `parent`. */
-interface Mount { parent: ts.Symbol | undefined; prefix: string }
+interface Mount { parent: Router | undefined; prefix: string }
 
 /** A route path: a string or a template without substitutions that starts with `/`. */
 function routePath(arg: ts.Expression | undefined): string | undefined {
@@ -53,7 +55,7 @@ export function joinRoutePath(prefix: string, path: string): string {
  * `const a = b`, at most MAX_STEPS links. Where the compiler gives nothing (`require` and `exports` in a `.ts` file),
  * the module paths and the lookup of the CommonJS rule (commonjs.ts) take over. Undefined when the trace breaks off.
  */
-function createRouterTracer(commonJs: CommonJs, checker: ts.TypeChecker): (expr: ts.Expression) => ts.Symbol | undefined {
+function createRouterTracer(commonJs: CommonJs, checker: ts.TypeChecker): (expr: ts.Expression) => Router | undefined {
   const requiredModule = (call: ts.CallExpression): ts.Symbol | undefined => {
     const arg = call.arguments[0]
     return arg && ts.isStringLiteralLike(arg) ? checker.getSymbolAtLocation(arg) : undefined
@@ -81,24 +83,34 @@ function createRouterTracer(commonJs: CommonJs, checker: ts.TypeChecker): (expr:
   const heldReference = (d: ts.Declaration): ts.Expression | undefined => {
     const forwarded = forwardedReference(d)
     if (forwarded) return forwarded
-    const init = ts.isVariableDeclaration(d) && d.initializer ? skipOuter(d.initializer) : undefined
-    return init && isRequireCall(init) ? init : undefined
+    const assignment = ts.isBinaryExpression(d) ? d
+      : d.parent && ts.isBinaryExpression(d.parent) && d.parent.left === (d as ts.Node) ? d.parent : undefined
+    const value = ts.isVariableDeclaration(d) || ts.isPropertyAssignment(d) ? d.initializer
+      : ts.isExportAssignment(d) ? d.expression : assignment?.right
+    const init = value && skipOuter(value)
+    return init && ts.isCallExpression(init) ? init : undefined
   }
 
   type Seen = Set<ts.Symbol | ts.Declaration>
 
   /** The router variable an expression traces to: through its symbol, else through its CommonJS module path. */
-  const trace = (expr: ts.Expression, steps: number, seen: Seen): ts.Symbol | undefined => {
-    const symbol = symbolOf(expr)
+  const trace = (expr: ts.Expression, steps: number, seen: Seen): Router | undefined => {
+    if (steps > MAX_STEPS) return undefined
+    let base = skipOuter(expr)
+    while (isMemberCall(base) && (base.expression.name.text === "use" || METHODS.has(base.expression.name.text))) {
+      base = skipOuter(base.expression.expression)
+    }
+    if (ts.isCallExpression(base) && !isRequireCall(base)) return base
+    const symbol = symbolOf(base)
     if (symbol) return follow(symbol, steps, seen)
-    const path = commonJs.pathOf(skipOuter(expr))
+    const path = commonJs.pathOf(base)
     return path && traceValues(commonJs.lookup(path, steps, MAX_STEPS), seen)
   }
 
   /** The first value of a CommonJS lookup that traces to a router variable. */
-  const traceValues = (values: ModuleValue[], seen: Seen): ts.Symbol | undefined => {
+  const traceValues = (values: ModuleValue[], seen: Seen): Router | undefined => {
     for (const v of values) {
-      let found: ts.Symbol | undefined
+      let found: Router | undefined
       if ("symbol" in v) found = follow(v.symbol, v.steps, seen)
       else if (!seen.has(v.declaration)) {
         // an assignment read from the text: `module.exports = router`, `exports.admin = admin`
@@ -112,12 +124,12 @@ function createRouterTracer(commonJs: CommonJs, checker: ts.TypeChecker): (expr:
   }
 
   /** A name bound by an import or `require` that the compiler does not follow: the lookup of the CommonJS rule. */
-  const traceBinding = (d: ts.Declaration, steps: number, seen: Seen): ts.Symbol | undefined => {
+  const traceBinding = (d: ts.Declaration, steps: number, seen: Seen): Router | undefined => {
     const path = commonJs.pathOfBinding(d)
     return path && traceValues(commonJs.lookup(path, steps, MAX_STEPS), seen)
   }
 
-  const follow = (symbol: ts.Symbol, steps: number, seen: Seen): ts.Symbol | undefined => {
+  const follow = (symbol: ts.Symbol, steps: number, seen: Seen): Router | undefined => {
     if (steps > MAX_STEPS || seen.has(symbol)) return undefined
     seen.add(symbol)
     if (symbol.flags & ts.SymbolFlags.Alias) {
@@ -190,7 +202,7 @@ export const expressDetector: EntryPointDetector = {
     }
 
     const sites: RouteSite[] = []
-    const mounts = new Map<ts.Symbol, Mount[]>()
+    const mounts = new Map<Router, Mount[]>()
     // test files are not read: their routes are no entry points and their `use` calls are no mounts
     const files = ctx.files.filter((f) => !f.isTest).sort((a, b) => byCode(a.path, b.path))
     for (const file of files) {
@@ -240,7 +252,7 @@ export const expressDetector: EntryPointDetector = {
     }
 
     // every chain of mounts up to a router that is mounted nowhere; a cycle stops the walk
-    const prefixesOf = (router: ts.Symbol | undefined, walking: Set<ts.Symbol>): string[] => {
+    const prefixesOf = (router: Router | undefined, walking: Set<Router>): string[] => {
       const list = router && mounts.get(router)
       if (!router || !list) return [""]
       walking.add(router)

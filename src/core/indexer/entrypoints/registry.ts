@@ -1,31 +1,17 @@
 import { byCode } from "../../graph/index.js"
 import type { EntryPoint, GraphNode } from "../../model.js"
-import type { ProjectView } from "../../view/types.js"
 import type { ImportLink } from "../imports.js"
-import { withoutBom } from "../projectConfig.js"
 import { configDetector } from "./config.js"
 import { exportsDetector } from "./exports.js"
 import { expressDetector } from "./express.js"
+import { nextDetector } from "./next.js"
 import { scriptsDetector } from "./scripts.js"
 import type { DetectorContext, EntryPointDetector } from "./types.js"
 
-/** Express runs first: its claims are made before the other detectors look at the files. */
-export const defaultDetectors: EntryPointDetector[] = [expressDetector, scriptsDetector, exportsDetector, configDetector]
+export { readPackageJson } from "./packages.js"
 
-/**
- * package.json in the project root as an object; null when it is missing, unreadable or not a JSON object.
- * A leading byte order mark is skipped.
- */
-export function readPackageJson(view: ProjectView): Record<string, unknown> | null {
-  const bytes = view.readFile(`${view.root}/package.json`)
-  if (bytes === undefined) return null
-  try {
-    const raw: unknown = JSON.parse(withoutBom(bytes.toString("utf8")))
-    return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
+/** Express runs first: its claims are made before the other detectors look at the files. */
+export const defaultDetectors: EntryPointDetector[] = [expressDetector, nextDetector, scriptsDetector, exportsDetector, configDetector]
 
 /** Files imported by at least one other project file (type-only imports count, a self-import does not). */
 export function importedFilesOf(links: readonly ImportLink[]): Set<string> {
@@ -46,10 +32,13 @@ export function valueImportedFilesOf(links: readonly ImportLink[]): Set<string> 
  */
 export function runDetectors(ctx: DetectorContext, detectors: EntryPointDetector[]): EntryPoint[] {
   const found: { entry: EntryPoint; nodes: (GraphNode | string)[] }[] = []
+  // Give route handlers their stable names first. Configuration must see the final callback names.
+  if (!detectors.includes(expressDetector)) ctx.table.claimCallbacks()
   for (const detector of detectors) {
     const entries = detector.detect(ctx)
     const live = new Map(ctx.table.nodes.map((n) => [n.id, n]))
     for (const entry of entries) found.push({ entry, nodes: entry.nodes.map((id) => live.get(id) ?? id) })
+    if (detector === expressDetector) ctx.table.claimCallbacks()
   }
   const seen = new Set<string>()
   const out: EntryPoint[] = []

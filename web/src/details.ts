@@ -1,14 +1,37 @@
 // What the code panel and the header show about a node and the index, apart from the canvas. A plain module: no React
 // and no DOM, so the tests load it in Node.
-import { byCode, type GraphIndex } from "../../src/core/graph/index.js"
+import { byCode, displayName, type GraphIndex } from "../../src/core/graph/index.js"
 import type { GraphEdge, IndexStats } from "../../src/core/model.js"
 
-/** The warnings of the index health badge: unresolved imports, references that are not nodes, skipped files. */
+/** Dynamic and unresolved method calls have their own counts in the detail list. */
 export function healthWarnings(stats: IndexStats): number {
   return stats.unresolvedImports.length + stats.unlinkedReferences + stats.skippedFiles
+    + (stats.syntaxErrors?.length ?? 0) + (stats.unmatchedIgnore?.length ?? 0) + (stats.profileFolders?.length ?? 0)
 }
 
-export interface Neighbour { id: string; name: string; file: string; unsureOnly: boolean }
+/** Keep the file name and the closest folders, even when many paths start with the same long prefix. */
+export function pathCaption(path: string, limit: number): string {
+  const chars = Array.from(path)
+  if (chars.length <= limit) return path
+  const parts = path.split("/")
+  let tail = parts.pop()!
+  if (Array.from(tail).length >= limit - 1) {
+    const name = Array.from(tail)
+    if (name.length <= limit) return tail
+    const end = Math.ceil((limit - 1) / 2)
+    return name.slice(0, limit - end - 1).join("") + "…" + name.slice(-end).join("")
+  }
+  while (parts.length > 1) {
+    const next = parts.at(-1)! + "/" + tail
+    if (Array.from(next).length + 2 > limit) break
+    tail = next
+    parts.pop()
+  }
+  const start = parts[0] + "/"
+  return (Array.from(start + tail).length + 2 <= limit ? start : "") + "…/" + tail
+}
+
+export interface Neighbour { id: string; name: string; file: string; unsureOnly: boolean; readsData?: true }
 
 /**
  * The direct neighbours of a node over every kind of edge: its callers from `inEdges`, its callees from `outEdges`.
@@ -25,7 +48,8 @@ export function neighbours(index: GraphIndex, id: string): { callers: Neighbour[
       const unsure = edge.certainty === "unsure"
       const seen = found.get(other)
       if (seen) seen.unsureOnly &&= unsure
-      else found.set(other, { id: other, name: node.name, file: node.file, unsureOnly: unsure })
+      else found.set(other, { id: other, name: displayName(node), file: node.file, unsureOnly: unsure,
+        ...(edge.kind === "read" && { readsData: true as const }) })
     }
     return [...found.values()].sort((a, b) => byCode(a.name, b.name) || byCode(a.id, b.id))
   }

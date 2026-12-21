@@ -11,7 +11,7 @@ import type { ScannedFile } from "./scan.js"
 
 export interface ImportLink { from: string; to: string; line: number; typeOnly?: true }     // project file paths
 export interface ImportSites { declared: boolean; calls: ts.CallExpression[] }   // declared: an import or export declaration is among the sites
-export interface UnresolvedImport { file: string; specifier: string }
+export interface UnresolvedImport { file: string; specifier: string; line: number }
 
 /** Extensions of the files the scan reads as sources (scan.ts). */
 const SOURCE_EXTENSIONS = new Set(["js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx"])
@@ -130,7 +130,7 @@ export function packageName(specifier: string): string {
  * `node_modules`: an alias to a JSON or declaration file of the project names no package.
  * Links are one per (from, to, line, typeOnly), ordered by `from`, `line`, `to`; packages one per
  * (file, package, line, typeOnly), ordered by `file`, `line`, `package`; unresolved imports by `file`, `specifier`,
- * each pair once.
+ * each pair once at its first occurrence.
  * `sites` holds every site of every link: whether a declaration is among them and every `require(…)` and
  * `import(…)` call, also one on the line of a declaration. Which node loads the target depends on where they stand.
  */
@@ -169,7 +169,8 @@ export function collectImports(bundle: ProgramBundle, files: ScannedFile[]): {
         if (ts.isCallExpression(at)) entry.calls.push(at)
         else entry.declared = true
       } else if (isMissingImport(literal, bundle)) {
-        unresolved.set(`${file.path}\n${literal.text}`, { file: file.path, specifier: literal.text })
+        const key = `${file.path}\n${literal.text}`
+        if (!unresolved.has(key)) unresolved.set(key, { file: file.path, specifier: literal.text, line })
       } else if ((resolved === undefined || resolved.isExternalLibraryImport === true) && isPackageSpecifier(literal, bundle, projectFiles)) {
         const name = packageName(literal.text)
         const key = `${file.path}\n${name}\n${line}\n${typeOnly}`

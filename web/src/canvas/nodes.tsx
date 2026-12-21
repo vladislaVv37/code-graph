@@ -3,6 +3,8 @@
 import { Handle, Position, type Node, type NodeProps, type NodeTypes } from "@xyflow/react"
 import type { ReactNode } from "react"
 import { messages as m } from "../../../src/i18n/index.js"
+import { pathCaption } from "../details.js"
+import { captionRoom } from "../layout.js"
 import type { CanvasNode } from "../state.js"
 
 /** A React Flow node of the canvas: the canvas node it draws travels in `data.node`. */
@@ -34,12 +36,18 @@ function Root({ node, width, height, className, title, children }: {
 
 type Container = Extract<CanvasNode, { type: "file" | "folder" }>
 
-function Heading({ node }: { node: Container }) {
+function Heading({ node, width }: { node: Container; width?: number }) {
   const mark = node.mark
   const title = mark && m.ui.markTitle(mark.added, mark.changed, mark.alert)
+  const reserved = mark ? 10 + ((mark.alert ? 1 : 0) + (mark.added ? String(mark.added).length + 1 : 0)
+    + (mark.changed ? String(mark.changed).length + 1 : 0)) * 8 + 8 : 0
+  const room = captionRoom(width === undefined ? undefined : width - reserved)
+  const label = node.type === "folder" ? `${node.label}/` : node.label
   return (
     <div className="node-heading">
-      <div className={node.expanded ? "frame-title label" : "label"}>{node.type === "folder" ? `${node.label}/` : node.label}</div>
+      <h2 className={node.expanded ? "frame-title label" : "label"} title={label} aria-label={label}>
+        {node.type === "folder" ? pathCaption(node.label, room - 1) + "/" : pathCaption(node.label, room)}
+      </h2>
       {mark && (
         <span className="marks" data-testid="marks" title={title} role="img" aria-label={title}>
           {mark.added > 0 && <span className="added">{m.ui.changeSign.added}{mark.added}</span>}
@@ -55,7 +63,7 @@ function Frame({ node, width, height }: { node: Container; width?: number; heigh
   const label = node.type === "folder" ? `${node.label}/` : node.label
   return (
     <Root node={node} width={width} height={height} className={`frame frame-${node.type}`} title={label}>
-      <Heading node={node} />
+      <Heading node={node} width={width} />
     </Root>
   )
 }
@@ -66,7 +74,7 @@ export function FileNode({ data, width, height }: CanvasNodeProps) {
   if (node.expanded) return <Frame node={node} width={width} height={height} />
   return (
     <Root node={node} width={width} height={height} className={`box file${node.isTest ? " test" : ""}`} title={node.label}>
-      <Heading node={node} />
+      <Heading node={node} width={width} />
       <div className="row">
         <span>{countText(node.affected, m.ui.functionCount(node.functions))}</span>
         {node.entryPoints > 0 && <span className="entry-count" title={m.ui.entryPointCount(node.entryPoints)}>▶ {node.entryPoints}</span>}
@@ -84,7 +92,7 @@ export function FolderNode({ data, width, height }: CanvasNodeProps) {
     <Root node={node} width={width} height={height} className="folder" title={`${node.label}/`}>
       <div className="folder-tab" />
       <div className="box folder-body">
-        <Heading node={node} />
+        <Heading node={node} width={width} />
         <div className="row"><span>{countText(node.affected, m.ui.fileCount(node.files))}</span></div>
       </div>
     </Root>

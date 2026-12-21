@@ -22,13 +22,14 @@ function withoutGaps(graph: Graph, paths: Set<string>): Graph {
     ...graph, nodes,
     files: graph.files.filter(f => !paths.has(f.path)),
     edges: graph.edges.filter(e => ids.has(e.from) && ids.has(e.to)),
-    entryPoints: graph.entryPoints.filter(e => !paths.has(e.file)).map(e => ({ ...e, nodes: e.nodes.filter(id => ids.has(id)) })),
+    // A route can be registered in an intact file while its handler is in a partial one.
+    entryPoints: graph.entryPoints.filter(e => !paths.has(e.file))
+      .map(e => ({ ...e, nodes: e.nodes.filter(id => ids.has(id)) })).filter(e => e.nodes.length > 0),
   }
 }
 
 function edgeChanges(before: Graph, after: Graph, pairing: NodePairing): GraphDiff["edges"] {
-  // Ids can contain separators. Index each end separately. At most six links share a pair of ends
-  // (three kinds, each sure or unsure), even for a caller with thousands of callees.
+  // Index the ends separately. Only a handful of edge kinds can share a pair of ends.
   const current = new Map<string, Map<string, GraphEdge[]>>()
   const added = new Set(after.edges)
   for (const edge of after.edges) {
@@ -180,6 +181,22 @@ export function diffGraphs(before: Graph, after: Graph): GraphDiff {
   collect(before, after, "unread")
   collect(after, before, "read")
   const excluded = new Set(gaps.map(f => f.path))
+  // Recovery after a parse error may drop entire declarations or links. Compare the file, never that partial tree.
+  const current = new Set(after.stats.syntaxErrors?.map(e => e.file))
+  const earlier = new Set(before.stats.syntaxErrors?.map(e => e.file))
+  if (current.size || earlier.size) {
+    const oldHashes = new Map(before.files.map(f => [f.path, f.hash]))
+    const newHashes = new Map(after.files.map(f => [f.path, f.hash]))
+    for (const path of new Set([...current, ...earlier])) {
+      if (excluded.has(path)) continue
+      excluded.add(path)
+      if (oldHashes.get(path) === newHashes.get(path)) continue
+      if (!newHashes.has(path)) gaps.push({ status: "removed", path })
+      else if (!oldHashes.has(path)) gaps.push({ status: "added", path })
+      else if (current.has(path) && earlier.has(path)) gaps.push({ status: "changed", path })
+      else gaps.push({ status: current.has(path) ? "unread" : "read", path, reason: "syntax" })
+    }
+  }
   const a = withoutGaps(before, excluded)
   const b = withoutGaps(after, excluded)
   const pairing = pairNodes(a, b)

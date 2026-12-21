@@ -159,6 +159,19 @@ test("the settings warning is that of the moment it is asked for", () => {
   expect(settingsWarning(r.root, at, head)).toEqual({ kind: "settings-differ", files: ["package.json", "tsconfig.json"] })
 })
 
+test("each side reads its own pnpm workspaces and reports a settings change", () => {
+  const r = repo({
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+    "apps/cart/package.json": '{"name":"cart"}',
+    "apps/cart/index.js": "export function total() { return 3 }\n",
+  })
+  r.write({ "pnpm-workspace.yaml": "packages: ['other/*']\n" })
+  const { current, earlier } = compare(r)
+  expect(earlier.graph.entryPoints.map(e => e.id)).toEqual(["export:apps/cart/index.js#total"])
+  expect(current.entryPoints).toEqual([])
+  expect(earlier.warnings).toEqual([{ kind: "settings-differ", files: ["pnpm-workspace.yaml"] }])
+})
+
 test("an earlier state that cannot be indexed says that it is the earlier one", () => {
   const r = repo({ "codegraph.config.json": "{ broken", "a.js": "function a() {}\n" })
   r.write({ "codegraph.config.json": "{}" })

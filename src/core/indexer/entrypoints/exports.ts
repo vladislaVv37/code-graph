@@ -1,9 +1,32 @@
+import ts from "typescript"
 import type { EntryPoint, GraphNode } from "../../model.js"
 import { compilerExports } from "../commonjs.js"
-import { projectPath, type DetectorContext, type EntryPointDetector } from "./types.js"
+import { isTypeOnlyAlias } from "../nodes.js"
+import { localPath } from "./packages.js"
+import type { DetectorContext, EntryPointDetector } from "./types.js"
 
 const BUILD_FOLDERS = new Set(["dist", "build", "lib"])
 const SOURCE_FOR_JS = [".ts", ".tsx", ".mts", ".cts", ".jsx"]
+
+/** An "export type *" exposes the original symbols without an alias. Follow value stars only,
+ * including through barrels, before trusting a symbol declared in another file. */
+export function entryExports(sf: ts.SourceFile, checker: ts.TypeChecker): ts.Symbol[] {
+  const sources = new Set([sf])
+  let typeStar = false
+  for (const source of sources) {
+    for (const stmt of source.statements) {
+      if (!ts.isExportDeclaration(stmt) || stmt.exportClause || !stmt.moduleSpecifier) continue
+      if (stmt.isTypeOnly) {
+        typeStar = true
+        continue
+      }
+      const target = checker.getSymbolAtLocation(stmt.moduleSpecifier)
+      for (const d of target?.declarations ?? []) if (ts.isSourceFile(d)) sources.add(d)
+    }
+  }
+  return compilerExports(sf, checker).filter(symbol => !isTypeOnlyAlias(symbol, checker)
+    && (!typeStar || symbol.declarations?.some(d => sources.has(d.getSourceFile()))))
+}
 
 /** Every string in a value of `exports`: a string, or arrays and objects of them (conditions and subpaths). */
 function strings(value: unknown, out: string[]): string[] {
@@ -36,23 +59,32 @@ export function sourceFor(path: string, sources: ReadonlySet<string>): string | 
 export const exportsDetector: EntryPointDetector = {
   name: "exports",
   detect(ctx: DetectorContext): EntryPoint[] {
-    const pkg = ctx.packageJson
-    if (!pkg) return []
-    const sources = new Set(ctx.files.map((f) => f.path))
-    const written = [pkg.main, pkg.module].filter((v): v is string => typeof v === "string")
-    strings(pkg.exports, written)
     const entryFiles = new Set<string>()
-    for (const w of written) {
-      if (w.includes("*")) continue
-      const source = sourceFor(projectPath(w), sources)
-      if (source) entryFiles.add(source)
+    const localSources = new Map<string, Set<string>>()
+    for (const file of ctx.files) {
+      const { prefix } = ctx.packages.ofFile.get(file.path)!
+      if (!localSources.has(prefix)) localSources.set(prefix, new Set())
+      localSources.get(prefix)!.add(file.path.slice(prefix.length))
+    }
+    for (const { prefix, manifest: pkg } of ctx.packages.all) {
+      const sources = localSources.get(prefix)
+      if (!pkg || !sources) continue
+      const written = [pkg.main, pkg.module].filter((v): v is string => typeof v === "string")
+      strings(pkg.exports, written)
+      if (!written.length && pkg.exports === undefined && sources.has("index.js")) entryFiles.add(prefix + "index.js")
+      for (const w of written) {
+        const local = localPath(w)
+        if (!local || local.includes("*")) continue
+        const source = sourceFor(local, sources)
+        if (source) entryFiles.add(prefix + source)
+      }
     }
 
     const { checker } = ctx.bundle
     const exported = new Map<string, GraphNode>()   // node id → function or class node, first seen first
     for (const file of entryFiles) {
       // `module.exports = …`: the value itself and, for `module.exports = { f, g }`, its properties
-      for (const symbol of compilerExports(ctx.bundle.sourceFile(file), checker)) {
+      for (const symbol of entryExports(ctx.bundle.sourceFile(file), checker)) {
         for (const node of ctx.resolver.resolveSymbol(symbol).targets) {
           if ((node.kind === "function" || node.kind === "class") && !exported.has(node.id)) exported.set(node.id, node)
         }

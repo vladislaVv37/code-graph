@@ -168,7 +168,7 @@ export function go(r: Repo, s: Shape, b: Base) { r.save(); s.area(); b.run() }
 test("unresolved imports: relative and alias-like, not packages", () => {
   const g = indexProject(tree({ "a.js": 'import { x } from "./missing"\nimport y from "@/lib/y"\nimport z from "~/z"\nimport react from "react"\n' }))
   expect(g.stats.unresolvedImports).toEqual([
-    { file: "a.js", specifier: "./missing" }, { file: "a.js", specifier: "@/lib/y" }, { file: "a.js", specifier: "~/z" },
+    { file: "a.js", specifier: "./missing", line: 1 }, { file: "a.js", specifier: "@/lib/y", line: 2 }, { file: "a.js", specifier: "~/z", line: 3 },
   ])
 })
 
@@ -219,7 +219,7 @@ test("a root config that leaves the language version unset keeps built-in calls 
       expect(links, name).toContain("src/use.tsx#run -> src/lib/helper.ts#helper call sure")
       expect(g.stats.unresolvedImports, name).toEqual([])
     } else {
-      expect(g.stats.unresolvedImports, name).toEqual([{ file: "src/use.tsx", specifier: "@/lib/helper" }])
+      expect(g.stats.unresolvedImports, name).toEqual([{ file: "src/use.tsx", specifier: "@/lib/helper", line: 2 }])
     }
   }
 })
@@ -256,7 +256,7 @@ test("imports of files that are not sources are not unresolved imports", () => {
     "src/a.css": "", "src/logo.svg": "<svg/>", "src/data.json": "{}",
   }))
   expect(g.stats.unresolvedImports).toEqual([
-    { file: "src/a.jsx", specifier: "./gone.css" }, { file: "src/a.jsx", specifier: "./user.service" },
+    { file: "src/a.jsx", specifier: "./gone.css", line: 4 }, { file: "src/a.jsx", specifier: "./user.service", line: 6 },
   ])
 })
 
@@ -271,7 +271,7 @@ test("calls through an import that was not found give nothing", () => {
   expect(g.stats.unresolvedMemberCalls).toBe(0)
   expect(g.stats.unlinkedReferences).toBe(0)
   expect(g.stats.unresolvedImports).toEqual([
-    { file: "a.js", specifier: "#internal/z" }, { file: "a.js", specifier: "./missing" }, { file: "a.js", specifier: "@/lib/y" },
+    { file: "a.js", specifier: "#internal/z", line: 2 }, { file: "a.js", specifier: "./missing", line: 3 }, { file: "a.js", specifier: "@/lib/y", line: 1 },
   ])
 })
 

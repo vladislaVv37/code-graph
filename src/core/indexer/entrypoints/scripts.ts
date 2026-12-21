@@ -1,7 +1,8 @@
 import picomatch from "picomatch"
 import type { EntryPoint } from "../../model.js"
 import { runsCodeOnLoad } from "../imports.js"
-import { projectPath, type DetectorContext, type EntryPointDetector } from "./types.js"
+import { localPath } from "./packages.js"
+import type { DetectorContext, EntryPointDetector } from "./types.js"
 
 /** Tool config files, matched against the file name in any folder. */
 const isToolConfig = picomatch(["*.config.*", ".*", "jest.setup.*", "vitest.setup.*", "setupTests.*"], { basename: true, dot: true })
@@ -45,23 +46,29 @@ const inScriptFolder = (path: string): boolean => path.split("/").slice(0, -1).s
 export const scriptsDetector: EntryPointDetector = {
   name: "scripts",
   detect(ctx: DetectorContext): EntryPoint[] {
-    const pkg = ctx.packageJson
     const named = new Set<string>()
-    for (const file of binFiles(pkg?.bin)) named.add(projectPath(file))
-    const scripts = pkg?.scripts
-    if (scripts !== null && typeof scripts === "object" && !Array.isArray(scripts)) {
-      for (const command of Object.values(scripts)) {
-        if (typeof command === "string") for (const file of scriptFiles(command)) named.add(projectPath(file))
+    for (const { manifest: pkg, prefix } of ctx.packages.all) {
+      const add = (file: string) => {
+        const path = localPath(file)
+        if (path) named.add(prefix + path)
+      }
+      binFiles(pkg?.bin).forEach(add)
+      const scripts = pkg?.scripts
+      if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) {
+        for (const command of Object.values(scripts)) {
+          if (typeof command === "string") scriptFiles(command).forEach(add)
+        }
       }
     }
-
     const out: EntryPoint[] = []
     for (const file of ctx.files) {
       if (file.isTest || isToolConfig(file.path)) continue
+      const owner = ctx.packages.ofFile.get(file.path)!
+      const frameworkFile = owner.next && /^(?:src\/)?(?:app|pages|components)\//.test(file.path.slice(owner.prefix.length))
       // a type-only import hides a file of a script folder (it may hold only types) but not a file that runs code
       const runs = named.has(file.path) || hasNodeShebang(file.text)
-        || (!ctx.valueImportedFiles.has(file.path) && runsCodeOnLoad(ctx.bundle.sourceFile(file.path), ctx.table))
-        || (inScriptFolder(file.path) && !ctx.importedFiles.has(file.path))
+        || (!frameworkFile && !ctx.valueImportedFiles.has(file.path) && runsCodeOnLoad(ctx.bundle.sourceFile(file.path), ctx.table))
+        || (!frameworkFile && inScriptFolder(file.path) && !ctx.importedFiles.has(file.path))
       if (!runs) continue
       out.push({
         id: `script:${file.path}`, kind: "script", label: file.path, nodes: [ctx.table.moduleOf(file.path).id],

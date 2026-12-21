@@ -8,10 +8,11 @@ export interface SummaryProps {
   radius: BlastRadius
   sureOnly: boolean                   // the toggle "Sure links only" is pressed
   onSureOnly(on: boolean): void
+  currentBeam?: boolean
   onBeam(): void                      // "Show full beam": the beam of the selection, offered while it fits the budget
 }
 
-export function Summary({ label, radius, sureOnly, onSureOnly, onBeam }: SummaryProps) {
+export function Summary({ label, radius, sureOnly, currentBeam, onSureOnly, onBeam }: SummaryProps) {
   const s = radius.summary
   const fits = beamFits(radius)
   return (
@@ -28,8 +29,8 @@ export function Summary({ label, radius, sureOnly, onSureOnly, onBeam }: Summary
         </p>
       </div>
       <div className="summary-actions">
-        <button type="button" className="button" data-testid="btn-beam" onClick={onBeam} disabled={!fits}
-          title={fits ? undefined : m.ui.beamTooBig(radius.targets.length, CANVAS_BUDGET)}>
+        <button type="button" className="button" data-testid="btn-beam" onClick={onBeam} disabled={!fits || currentBeam}
+          title={currentBeam ? m.ui.currentBeam : fits ? undefined : m.ui.beamTooBig(radius.targets.length, CANVAS_BUDGET)}>
           {m.ui.showBeam}
         </button>
         <button type="button" className="button" data-testid="btn-sure-only" aria-pressed={sureOnly}

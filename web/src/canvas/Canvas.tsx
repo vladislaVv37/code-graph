@@ -6,7 +6,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { messages as m } from "../../../src/i18n/index.js"
 import {
-  boxAround, layoutCanvasWithRoutes, layoutKey as keyOf, modelToDraw, moveFor, type CanvasLayout, type LaidOut, type Move, type Point,
+  boxAround, edgeLabel, edgeLabels, layoutCanvasWithRoutes, layoutKey as keyOf, modelToDraw, moveFor, type CanvasLayout, type LaidOut, type Move, type Point,
 } from "../layout.js"
 import type { CanvasModel, CanvasNode } from "../state.js"
 import {
@@ -41,14 +41,14 @@ export interface CanvasProps {
 }
 
 /** A React Flow edge of the canvas: `points` is its ELK route, when the layout has one for it. */
-export type FlowEdge = Edge<{ points?: Point[] }, "routed">
+export type FlowEdge = Edge<{ points?: Point[]; labelAt?: Point & { leader?: Point } }, "routed">
 
 const MIN_ZOOM = 0.05
 const MAX_ZOOM = 2
 const CORNER = 6               // radius of the bends of a route
 
-/** An SVG path through the points with rounded bends, and the point halfway along it for the label. */
-function routePath(points: Point[]): { path: string; middle: Point } {
+/** An SVG path through the points with rounded bends. */
+function routePath(points: Point[]): string {
   let path = `M ${points[0].x} ${points[0].y}`
   for (let i = 1; i < points.length - 1; i++) {
     const [a, b, c] = [points[i - 1], points[i], points[i + 1]]
@@ -63,34 +63,19 @@ function routePath(points: Point[]): { path: string; middle: Point } {
   const last = points[points.length - 1]
   path += ` L ${last.x} ${last.y}`
 
-  const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y))
-  let rest = lengths.reduce((a, b) => a + b, 0) / 2
-  let middle = points[0]
-  for (let i = 0; i < lengths.length; i++) {
-    if (rest <= lengths[i]) {
-      const t = lengths[i] === 0 ? 0 : rest / lengths[i]
-      middle = { x: points[i].x + (points[i + 1].x - points[i].x) * t, y: points[i].y + (points[i + 1].y - points[i].y) * t }
-      break
-    }
-    rest -= lengths[i]
-  }
-  return { path, middle }
+  return path
 }
 
 function RoutedEdge(props: EdgeProps<FlowEdge>) {
   const points = props.data?.points
-  let path: string, labelX: number, labelY: number
-  if (points && points.length >= 2) {
-    const route = routePath(points)
-    path = route.path
-    labelX = route.middle.x
-    labelY = route.middle.y
-  } else {
-    [path, labelX, labelY] = getBezierPath(props)
-  }
+  const at = props.data?.labelAt
+  const [path, x, y] = points && points.length >= 2 ? [routePath(points), at?.x, at?.y] : getBezierPath(props)
   return (
-    <BaseEdge path={path} markerEnd={props.markerEnd} interactionWidth={0} label={props.label}
-      labelX={labelX} labelY={labelY} labelBgPadding={[4, 1]} labelBgBorderRadius={2} />
+    <>
+      {at?.leader && <line x1={at.leader.x} y1={at.leader.y} x2={at.x} y2={at.y} stroke="var(--line)" />}
+      <BaseEdge path={path} markerEnd={props.markerEnd} interactionWidth={0} label={props.label}
+        labelX={x} labelY={y} labelBgPadding={[4, 1]} labelBgBorderRadius={2} />
+    </>
   )
 }
 
@@ -120,7 +105,7 @@ const mapClass = (flowNode: FlowNode) => {
 }
 
 /** A layout that has just come on: how the viewport follows it, and the window and the content its view is judged by. */
-interface Landing { move: Move | null; start: View; content: Rect; width: number; height: number }
+interface Landing { move: Move | null; start: View; content: Rect; focus?: Rect; width: number; height: number }
 
 /** A request to bring a box of the layout on the screen into sight; `box` is undefined when the layout has no such node. */
 interface Reveal { seq: number; box: Rect | undefined }
@@ -142,8 +127,9 @@ function ViewportFollower({ landing, reveal, wrapper, onWhole }: {
   landing: Landing; reveal: Reveal | undefined; wrapper: RefObject<HTMLDivElement | null>; onWhole(whole: boolean): void
 }) {
   const flow = useReactFlow()
-  const latest = useRef({ flow, content: landing.content, onWhole })
-  latest.current = { flow, content: landing.content, onWhole }
+  const focus = landing.focus && (reveal?.box ?? landing.focus)
+  const latest = useRef({ flow, content: landing.content, focus, onWhole })
+  latest.current = { flow, content: landing.content, focus, onWhole }
   const applied = useRef<Landing | null>(null)
   const revealed = useRef<number | undefined>(undefined)
 
@@ -182,10 +168,15 @@ function ViewportFollower({ landing, reveal, wrapper, onWhole }: {
     const observer = new ResizeObserver(() => {
       const size = sizeOf(element)
       if (size.width === last.width && size.height === last.height) return
+      const before = last
       last = size
-      const { flow: now, content, onWhole: decide } = latest.current
+      const { flow: now, content, focus, onWhole: decide } = latest.current
       const from = now.getViewport()
-      const view = keepWhole(from, content, size.width, size.height)
+      let view = keepWhole(from, content, size.width, size.height)
+      // Keep a visible beam target in view on a narrower screen. A deliberate pan away from it still sticks.
+      if (focus && showsAll(from, focus, before.width, before.height) && !showsAll(view, content, size.width, size.height)) {
+        view = bringIntoView(view, focus, size.width, size.height, MAP_CORNER)
+      }
       if (view !== from) void now.setViewport(view, { duration: 0 })
       decide(showsAll(view, content, size.width, size.height))
     })
@@ -218,12 +209,13 @@ export function Canvas({ model, anchor, focus, reveal, onFirstLayout, onNodeClic
         const next: LaidOut = { key, model: requested, layout }
         const content = contentBox(requested, layout)
         const width = wrapper.current?.clientWidth ?? 0, height = wrapper.current?.clientHeight ?? 0
-        const automatic = readableFit(content, width, height, focused && boxAround(requested, layout.boxes, focused))
+        const focus = focused && boxAround(requested, layout.boxes, focused)
+        const automatic = readableFit(content, width, height, focus)
         const following = moveFor(onScreen.current, next, anchored, automatic.viewport)
         onScreen.current = next
         setFailed(false)
         setLaidOut(next)
-        setLanding({ move: following, start: automatic.viewport, content, width, height })
+        setLanding({ move: following, start: automatic.viewport, content, focus, width, height })
         // an automatic fit says whether it shows the whole graph; a view that keeps a corner is judged once it is placed
         if (following?.kind !== "keep") setMapShown(!automatic.whole)
       },
@@ -266,16 +258,19 @@ export function Canvas({ model, anchor, focus, reveal, onFirstLayout, onNodeClic
       draggable: false, selectable: false, connectable: false, deletable: false,
     }
   }), [layout, shown])
-  const edges = useMemo<FlowEdge[]>(() => !layout || !shown ? [] : shown.edges.map((edge) => ({
-    id: edge.id, source: edge.source, target: edge.target, type: "routed", data: { points: layout.routes[edge.id] },
-    className: `${edge.unsure ? "unsure" : "sure"}${edge.dim ? " dim" : ""}${edge.mark ? " " + edge.mark : ""}`,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-    ...(edge.mark ? {
-      label: m.ui.changeSign[edge.mark] + (edge.count > 1 ? " " + edge.count : ""),
-      ariaLabel: edge.mark === "alert" ? m.ui.cycleLink : m.ui.addedLink,
-    } : edge.count > 1 ? { label: String(edge.count) } : {}),
-    selectable: false, focusable: false, deletable: false,
-  })), [layout, shown])
+  const edges = useMemo<FlowEdge[]>(() => {
+    if (!layout || !shown) return []
+    const labels = edgeLabels(shown, layout)
+    return shown.edges.map(edge => ({
+      id: edge.id, source: edge.source, target: edge.target, type: "routed",
+      data: { points: layout.routes[edge.id], labelAt: labels.get(edge.id) },
+      className: `${edge.unsure ? "unsure" : "sure"}${edge.dim ? " dim" : ""}${edge.mark ? " " + edge.mark : ""}`,
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+      label: edgeLabel(edge),
+      ariaLabel: edge.mark === "alert" ? m.ui.cycleLink : edge.mark === "added" ? m.ui.addedLink : undefined,
+      selectable: false, focusable: false, deletable: false,
+    }))
+  }, [layout, shown])
 
   return (
     <div className="canvas" ref={wrapper}>

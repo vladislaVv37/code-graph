@@ -14,7 +14,18 @@ export const CONFIG_FILE_NAME = "codegraph.config.json"
 /** The text without a leading byte order mark (U+FEFF), which some Windows tools write and JSON.parse rejects. */
 export const withoutBom = (text: string): string => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
 
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
+export function normalMask(mask: string): string {
+  if (!mask.trim()) throw new Error("An ignore or test mask cannot be empty.")
+  return mask.replace(/\\/g, "/").replace(/^\.\//, "")
+}
+
+function masks(value: unknown, key: string): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !v.trim())) {
+    throw new Error(CONFIG_FILE_NAME + ": " + key + " must be an array of non-empty strings.")
+  }
+  return value.map(normalMask)
+}
 
 function configObject(view: ProjectView): Record<string, unknown> {
   const file = `${view.root}/${CONFIG_FILE_NAME}`
@@ -41,22 +52,23 @@ export function readLayerRules(view: ProjectView): LayerRule[] | null {
 /** Reads the optional codegraph.config.json in the root of the view (a leading byte order mark is skipped). No file (or no folder): empty values. */
 export function readProjectConfig(view: ProjectView): ProjectConfig {
   const o = configObject(view)
-  const entryPoints: ProjectConfig["entryPoints"] = []
-  if (Array.isArray(o.entryPoints)) {
-    for (const e of o.entryPoints) {
-      if (e === null || typeof e !== "object") continue
-      const r = e as Record<string, unknown>
-      if (typeof r.file !== "string") continue
-      entryPoints.push({
-        file: r.file,
-        ...(typeof r.function === "string" ? { function: r.function } : {}),
-        ...(typeof r.label === "string" ? { label: r.label } : {}),
-      })
+  for (const key of Object.keys(o)) {
+    if (!["ignore", "testFiles", "entryPoints", "layers", "$schema"].includes(key)) {
+      throw new Error(`${CONFIG_FILE_NAME}: unknown option "${key}". Expected ignore, testFiles, entryPoints or layers.`)
     }
   }
-  return {
-    ignore: strings(o.ignore),
-    testFiles: Array.isArray(o.testFiles) ? strings(o.testFiles) : null,
-    entryPoints,
-  }
+  const entries = o.entryPoints === undefined ? [] : o.entryPoints
+  if (!Array.isArray(entries)) throw new Error(`${CONFIG_FILE_NAME}: entryPoints must be an array.`)
+  const entryPoints = entries.map((entry, i) => {
+    const prefix = `${CONFIG_FILE_NAME}: entryPoints[${i}]`
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.file !== "string" || !entry.file.trim()) {
+      throw new Error(`${prefix} must be an object with a file name.`)
+    }
+    for (const [key, value] of Object.entries(entry)) {
+      if (!["file", "function", "label"].includes(key)) throw new Error(`${prefix}: unknown option "${key}".`)
+      if (typeof value !== "string" || !value.trim()) throw new Error(`${prefix}.${key} must be a non-empty string.`)
+    }
+    return entry as ProjectConfig["entryPoints"][number]
+  })
+  return { ignore: masks(o.ignore, "ignore"), testFiles: o.testFiles === undefined ? null : masks(o.testFiles, "testFiles"), entryPoints }
 }

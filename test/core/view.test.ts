@@ -196,7 +196,7 @@ test("whether a relative import names a file is asked of the view", () => {
   const root = tree(after)
   expect(indexProject(root).stats.unresolvedImports).toEqual([])
   const earlier = indexProject(root, { view: overlayView(diskView(root), overlayBack(root, before, after)) })
-  expect(earlier.stats.unresolvedImports).toEqual([{ file: "a.ts", specifier: "./style.css" }])
+  expect(earlier.stats.unresolvedImports).toEqual([{ file: "a.ts", specifier: "./style.css", line: 1 }])
 })
 
 test("a file with a byte order mark and a UTF-16 config read the same through the view as from disk", () => {

@@ -1,4 +1,5 @@
 import { blastSummary } from "../graph/blast.js"
+import { analysisWarnings } from "../graph/diagnostics.js"
 import { buildIndex } from "../graph/index.js"
 import { SCHEMA_VERSION, type BaseInfo, type ChangeReport, type Finding, type FindingState, type Graph } from "../model.js"
 import { importCycles } from "./cycles.js"
@@ -24,11 +25,13 @@ export function buildReport(before: Graph | null, after: Graph, rules: readonly 
     for (const item of group) if (item.state === "old") findings.push(item)
   }
 
+  // Parser recovery can invent or lose imports. Check the same intact files on both sides.
+  const broken = new Set([...(before?.stats.syntaxErrors ?? []), ...(after.stats.syntaxErrors ?? [])].map(e => e.file))
   const oldCycle = new Map<string, number>()
   const oldImports = new Set<string>()
   if (before && diff) {
     const moved = diff.pairing.files
-    importCycles(before).forEach((cycle, i) => {
+    importCycles(before, broken).forEach((cycle, i) => {
       for (const file of cycle.files) {
         const path = moved.get(file)
         if (path !== undefined) oldCycle.set(path, i)
@@ -39,7 +42,7 @@ export function buildReport(before: Graph | null, after: Graph, rules: readonly 
       if (from !== undefined && to !== undefined) oldImports.add(pairKey(from, to))
     }
   }
-  append(importCycles(after).map(({ files, links }) => {
+  append(importCycles(after, broken).map(({ files, links }) => {
     const first = oldCycle.get(files[0])
     const old = first !== undefined && files.every(file => oldCycle.get(file) === first)
     const newLinks = before ? links.filter(link => !oldImports.has(pairKey(link.from, link.to))) : []
@@ -48,11 +51,26 @@ export function buildReport(before: Graph | null, after: Graph, rules: readonly 
 
   if (rules) {
     const earlier = new Set(before ? layerBreaches(before, rules).map(breachKey) : [])
-    append(layerBreaches(after, rules).map(b => ({ kind: "layer", state: state(earlier.has(breachKey(b))), ...b })))
+    append(layerBreaches(after, rules).filter(b => !broken.has(b.from) && (!b.to || !broken.has(b.to)))
+      .map(b => ({ kind: "layer", state: state(earlier.has(breachKey(b))), ...b })))
   }
 
   const uncalled = new Set(before ? findNoCallers(buildIndex(before)).map(item => item.node) : [])
-  const current = findNoCallers(index)
+  // A lost caller in a partial file is not evidence that its target, or the target's owner, lost its last caller.
+  const uncertain = new Set<string>()
+  if (before && diff && broken.size) {
+    const invalid = new Set(before.nodes.filter(n => broken.has(n.file)).map(n => n.id))
+    for (const edge of before.edges) {
+      if (!invalid.has(edge.from)) continue
+      const paired = diff.pairing.after(edge.to)
+      let node = paired && index.nodeById.get(paired.after)
+      while (node && !uncertain.has(node.id)) {
+        uncertain.add(node.id)
+        node = node.parent ? index.nodeById.get(node.parent) : undefined
+      }
+    }
+  }
+  const current = findNoCallers(index).filter(item => !uncertain.has(item.node) && !broken.has(index.nodeById.get(item.node)!.file))
   for (const certainty of ["sure", "unsure"]) {
     append(current.filter(item => item.certainty === certainty).map(item => {
       const previous = diff?.pairing.before(item.node)
@@ -64,11 +82,11 @@ export function buildReport(before: Graph | null, after: Graph, rules: readonly 
     // A formerly skipped file has no pairing, but its path was already present.
     const added = new Set(diff.files.filter(f => f.status === "added").map(f => f.path))
     for (const file of unimportedNewFiles(after, diff.pairing)) {
-      if (added.has(file)) findings.push({ kind: "unimported-file", state: "new", file })
+      if (added.has(file) && !broken.has(file)) findings.push({ kind: "unimported-file", state: "new", file })
     }
   }
   const missing = new Set(before ? missingImports(before).map(m => pairKey(m.file, m.specifier)) : [])
-  append(missingImports(after).map(item => ({
+  append(missingImports(after).filter(item => !broken.has(item.file)).map(item => ({
     kind: "missing-import", state: state(missing.has(pairKey(item.file, item.specifier))), ...item,
   })))
 
@@ -77,6 +95,7 @@ export function buildReport(before: Graph | null, after: Graph, rules: readonly 
     nodes, files: diff?.files ?? [], edges: diff?.edges ?? { added: [], removed: [] },
     entryPoints: diff?.entryPoints ?? { added: [], changed: [], removed: [] },
     affected: targets.length ? blastSummary(index, targets) : null,
-    findings, layers: rules ? layerSizes(after, rules) : null, warnings: [...warnings],
+    findings, layers: rules ? layerSizes(after, rules) : null,
+    warnings: [...warnings, ...analysisWarnings(after), ...(before ? analysisWarnings(before, true) : [])],
   }
 }
