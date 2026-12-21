@@ -38,10 +38,22 @@ const statOf = (path: string): Stats | undefined => {
   }
 }
 
+const realpath = (path: string) => (ts.sys.realpath?.(path) ?? path).replace(/\\/g, "/")
+
 /** The project folder as it is on disk. A symbolic link is listed as "other", as the scan has always seen it. */
 export function diskView(rootDir: string): ProjectView {
+  const root = resolve(rootDir).replace(/\\/g, "/").replace(/\/$/, "")
+  let physical: string | undefined
   return {
-    root: resolve(rootDir).replace(/\\/g, "/").replace(/\/$/, ""),
+    root,
+    realpath(path) {
+      // TypeScript follows package links. Its resolved path must still use the root shared by the scan and the overlay.
+      physical ??= realpath(root + "/").replace(/\/$/, "")
+      const target = realpath(path)
+      if (root === physical) return target
+      const prefix = viewKey(physical), key = viewKey(target)
+      return key === prefix || key.startsWith(prefix + "/") ? root + target.slice(physical.length) : target
+    },
     readFile(path) {
       try {
         return readFileSync(path)

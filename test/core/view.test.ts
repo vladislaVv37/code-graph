@@ -124,6 +124,41 @@ test("a type package that is a link to a folder is listed, as the compiler lists
     .toEqual([`${view.root}/vendor/env/index.d.ts`])
 })
 
+const typeProject = { "tsconfig.json": '{ "compilerOptions": { "typeRoots": ["./types"] } }', "a.ts": "hook()\n" }
+const olderType = "declare function hook(): number\n"
+const currentType = "declare function hook(): string\n"
+
+function hookType(view: ProjectView) {
+  const { program, checker, sourceFile } = createProgramBundle(view, scanProject(view, readProjectConfig(view)).files)
+  const [call] = sourceFile("a.ts").statements
+  if (!ts.isExpressionStatement(call)) throw new Error("Expected a call to hook")
+  const files = program.getSourceFiles().filter(f => f.fileName.endsWith("/env/index.d.ts")).map(f => f.fileName)
+  return { files, type: checker.typeToString(checker.getTypeAtLocation(call.expression)) }
+}
+
+test("a project reached through a link keeps the earlier type, including through a linked package", () => {
+  const file = "vendor/env/index.d.ts"
+  const target = tree({ ...typeProject, [file]: currentType, "types/.keep": "" })
+  symlinkSync(join(target, "vendor/env"), join(target, "types/env"), "junction")
+  const root = join(tree({}), "project")
+  symlinkSync(target, root, "junction")
+  const disk = diskView(root)
+  const earlier = overlayView(disk, overlayBack(root, { [file]: olderType }, { [file]: currentType }))
+  expect(hookType(earlier)).toEqual({ files: [`${disk.root}/${file}`], type: "number" })
+  expect(hookType(disk)).toEqual({ files: [`${disk.root}/${file}`], type: "string" })
+})
+
+test("a link replacing a type package cannot redirect the compiler away from its earlier contents", () => {
+  const root = tree({ ...typeProject, "types/.keep": "" })
+  const target = tree({ "env/index.d.ts": currentType })
+  symlinkSync(join(target, "env"), join(root, "types/env"), "junction")
+  const disk = diskView(root)
+  const file = "types/env/index.d.ts"
+  const earlier = overlayView(disk, overlayBack(root, { [file]: olderType }, {}))
+  expect(hookType(earlier)).toEqual({ files: [`${disk.root}/${file}`], type: "number" })
+  expect(hookType(disk).type).toBe("string")
+})
+
 test("the earlier state indexed through an overlay is the graph of the earlier tree", () => {
   const before = {
     "package.json": '{ "type": "module", "scripts": { "start": "node src/main.js" } }',

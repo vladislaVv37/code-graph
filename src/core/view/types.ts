@@ -11,6 +11,7 @@ export interface ProjectView {
   fileSize(path: string): number | undefined
   fileExists(path: string): boolean
   dirExists(path: string): boolean
+  realpath?(path: string): string             // resolve links without changing the name used for the project root
   isLink?(path: string): boolean               // true for a symbolic link or directory junction
   readDir(path: string): DirEntry[] | undefined
 }

@@ -20,8 +20,9 @@ const TOOL_OPTIONS: ts.CompilerOptions = {
   types: [],
 }
 
-/** The three reads of the compiler, answered by the view. */
+/** The compiler and the config parser must resolve paths through the same view. */
 const viewReads = (view: ProjectView) => ({
+  realpath: (path: string) => view.realpath?.(path) ?? path,
   readFile: (fileName: string): string | undefined => {
     const bytes = view.readFile(fileName)
     return bytes === undefined ? undefined : decodeText(bytes)
@@ -112,6 +113,7 @@ const DECLARATION_TWINS: Record<string, string[]> = { ts: ["js", "jsx"], mts: ["
 function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[], view: ProjectView): ts.CompilerHost {
   const host = ts.createCompilerHost(options)
   const reads = viewReads(view)
+  host.realpath = reads.realpath
   host.readFile = reads.readFile
   host.directoryExists = reads.directoryExists
   // the compiler lists the type packages under `typeRoots` with it. As `ts.sys` does, a link to a folder counts

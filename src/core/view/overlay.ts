@@ -98,6 +98,12 @@ export function overlayView(base: ProjectView, overlay: Overlay): OverlayView {
   return {
     root: base.root,
     touched: () => [...touched],
+    realpath(path) {
+      const key = dirKey(path)
+      // A link on disk today cannot redirect an earlier file to a different source.
+      if (earlier.has(key) || absent.has(key) || underLink(key)) return path
+      return base.realpath?.(path) ?? path
+    },
     readFile(path) {
       const content = contentOf(path)
       return content === BASE ? base.readFile(path) : content
