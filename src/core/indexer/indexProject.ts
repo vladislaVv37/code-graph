@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import picomatch from "picomatch"
 import ts from "typescript"
 import { SCHEMA_VERSION, type Graph, type SyntaxIssue } from "../model.js"
 import { diskView } from "../view/disk.js"
@@ -61,8 +62,9 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
   const tests = new Set(files.filter(f => f.isTest).map(f => f.path))
   // Importing an application from its test harness does not change how the application starts.
   const production = imports.links.filter(link => !tests.has(link.from))
+  const responseParameters = new Set<ts.ParameterDeclaration>()
   const entryPoints = runDetectors({
-    rootDir, bundle, files, table, resolver: createResolver(bundle, table), config,
+    rootDir, bundle, files, table, resolver: createResolver(bundle, table), config, responseParameters,
     packages, packageJson: packages.all[0].manifest, importedFiles: importedFilesOf(production),
     valueImportedFiles: valueImportedFilesOf(production),
   }, detectors)
@@ -70,13 +72,17 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
   // after the detectors: a claim of an anonymous handler changes which node holds a call
   const lazy = lazyLinks(imports.links, imports.sites, table)
   // a fresh resolver: detectors may have claimed functions after the first one cached its answers
-  const { edges, unresolved, counters, callSites } = collectEdges(bundle, table, createResolver(bundle, table), files, imports.links, imports.sites, lazy)
+  // A bare import from another workspace can look external when dependencies have not been installed.
+  const localPackages = new Set(packages.all.flatMap(p => typeof p.manifest?.name === "string" ? [p.manifest.name] : []))
+  const { edges, unresolved, counters, callSites } = collectEdges(
+    bundle, table, createResolver(bundle, table), files, imports.links, imports.sites, lazy, responseParameters, localPackages)
   // after the last claim (the detectors make them): the hashes of claimed nodes and of their outer nodes
   table.finishHashes()
   const { nodes } = table
   const unsure = edges.filter((e) => e.certainty === "unsure").length
   const entryCounts: Record<string, number> = {}
   for (const e of entryPoints) entryCounts[e.kind] = (entryCounts[e.kind] ?? 0) + 1
+  const skipEffects = picomatch(config.trailIgnore, { dot: true })
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -108,6 +114,7 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
       durationMs: Date.now() - startedAt,
     },
     analysis: { ignore: [...ignore], detectors: detectors.map((d) => d.name) },
+    settings: { effects: config.effects, trailIgnore: files.filter(f => skipEffects(f.path)).map(f => f.path) },
     skipped,
     imports: imports.links.map((link) => (lazy.has(link) ? { ...link, lazy: true as const } : { ...link })),
     packageImports: imports.packages,

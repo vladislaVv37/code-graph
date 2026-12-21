@@ -266,7 +266,7 @@ test("calls through an import that was not found give nothing", () => {
     "a.js": 'import y from "@/lib/y"\nimport z from "#internal/z"\nimport m from "./missing"\nimport pkg from "@scope/pkg"\nexport function run(x) { y(); y.pong(); z.go(); m.pong(); pkg.go(); x.ping(); const made = y(); made() }\n',
   }))
   const run = g.nodes.find((n) => n.id === "a.js#run")!
-  expect(run.externalCalls).toEqual([{ module: "@scope/pkg", name: "go", count: 1 }])
+  expect(run.externalCalls).toEqual([{ module: "@scope/pkg", name: "go", count: 1, lines: [5] }])
   expect(edgeList(g)).toEqual(["a.js#run -> svc.js#tools.ping call unsure name-match"])      // only x.ping()
   expect(g.stats.unresolvedMemberCalls).toBe(0)
   expect(g.stats.unlinkedReferences).toBe(0)
@@ -285,7 +285,7 @@ test("an alias-like import that resolves outside the project stays a package", (
     "a.js": 'import * as dep from "#dep"\nimport * as shim from "@shim/index"\nexport function run() { dep.go(); dep.ping(); shim.ping() }\n',
   }))
   expect(g.nodes.find((n) => n.id === "a.js#run")!.externalCalls).toEqual([
-    { module: "#dep", name: "go", count: 1 }, { module: "#dep", name: "ping", count: 1 }, { module: "@shim/index", name: "ping", count: 1 },
+    { module: "#dep", name: "go", count: 1, lines: [3] }, { module: "#dep", name: "ping", count: 1, lines: [3] }, { module: "@shim/index", name: "ping", count: 1, lines: [3] },
   ])
   expect(edgeList(g)).toEqual([])
   expect(g.stats.unresolvedMemberCalls).toBe(0)

@@ -11,8 +11,10 @@ import { marksOf, type FileMark, type Marks, type NodeMark } from "./changes/mar
 export const CANVAS_BUDGET = 40
 
 export interface CanvasState {
-  view: "overview" | "beam" | "changes"
+  view: "overview" | "beam" | "changes" | "trail"
   beamTargets: string[]          // ids of graph nodes; used in the view "beam"
+  entryPoint?: string            // preserve which route or command was picked, even for a shared handler
+  pathTo?: string[]              // a path from the entry to the selection in the beam
   selection: string[]            // ids of selected graph nodes; a click on a file selects all its nodes
   expandedFiles: string[]
   expandedFolders: string[]
@@ -32,7 +34,8 @@ export const initialState: CanvasState = {
 export type Action =
   | { type: "select"; ids: string[] } | { type: "clear" }
   | { type: "toggleFile"; path: string } | { type: "toggleFolder"; path: string }
-  | { type: "showBeam"; targets: string[] } | { type: "overview" } | { type: "changes" }
+  | { type: "showBeam"; targets: string[]; entryPoint?: string } | { type: "overview" } | { type: "changes" }
+  | { type: "showTrail"; targets: string[]; entryPoint?: string; pathTo?: string[] }
   | { type: "setCompact"; value: boolean }
   | { type: "setIncludeUnsure"; value: boolean } | { type: "setHideTests"; value: boolean }
   | { type: "more"; direction: "up" | "down" | "changes" } | { type: "collapseAll"; folders?: string[] }
@@ -42,13 +45,18 @@ const toggle = (list: string[], item: string) => (list.includes(item) ? list.fil
 export function reduce(state: CanvasState, action: Action): CanvasState {
   switch (action.type) {
     case "select": return { ...state, selection: action.ids }
-    case "clear": return state.selection.length === 0 ? state : { ...state, selection: [] }
+    case "clear": return state.view === "trail" || state.selection.length === 0 ? state : { ...state, selection: [] }
     case "toggleFile": return { ...state, expandedFiles: toggle(state.expandedFiles, action.path) }
     case "toggleFolder": return { ...state, expandedFolders: toggle(state.expandedFolders, action.path) }
     case "showBeam":
-      return { ...state, view: "beam", beamTargets: action.targets, selection: action.targets, compact: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
+    case "showTrail":
+      return { ...state, view: action.type === "showBeam" ? "beam" : "trail", selection: action.targets,
+        beamTargets: action.type === "showBeam" ? action.targets : [], entryPoint: action.entryPoint,
+        pathTo: action.type === "showTrail" ? action.pathTo : undefined,
+        compact: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
     case "changes":
-    case "overview": return { ...state, view: action.type, beamTargets: [], selection: [], extraUp: 0, extraDown: 0, extraChanges: 0 }
+    case "overview": return { ...state, view: action.type, beamTargets: [], selection: [], entryPoint: undefined,
+      pathTo: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
     case "setCompact": return { ...state, compact: action.value, ...(action.value && { extraUp: 0, extraDown: 0 }) }
     case "setIncludeUnsure": return { ...state, includeUnsure: action.value }
     case "setHideTests": return { ...state, hideTests: action.value }
@@ -209,7 +217,7 @@ export function selectionLabel(index: GraphIndex, ids: string[], hideTests: bool
 }
 
 /**
- * What a click on a canvas node does: select what the node stands for (an entry point stands for its nodes). A "more"
+ * A click selects what the node stands for or starts a trail at an entry point. A "more"
  * node of the beam draws the next nodes on its side; one inside a file stands for nothing. With `hideTests` a folder
  * stands for the files the canvas shows (a file is not affected: a test file is not on it).
  */
@@ -220,7 +228,7 @@ export function clickAction(index: GraphIndex, node: CanvasNode, hideTests: bool
     case "folder": return { type: "select", ids: nodesInFolder(index, pathOfNode(node.id), !hideTests) }
     case "entry": {
       const entry = dataOf(index).entries.get(entryIdOf(node.id))
-      return entry ? { type: "select", ids: [...entry.nodes] } : null
+      return entry && entry.nodes.length ? { type: "showTrail", targets: entry.nodes, entryPoint: entry.id } : null
     }
     case "more": return node.direction === "file" ? null : { type: "more", direction: node.direction }
   }
@@ -249,26 +257,21 @@ export function hitKind(index: GraphIndex, hit: SearchHit): string {
   }
 }
 
-/** The nodes an entry point stands for, by the id of the entry point; none for an id the graph does not know. */
-export function entryNodes(index: GraphIndex, id: string): string[] {
-  return dataOf(index).entries.get(id)?.nodes ?? []
+export function entryOf(index: GraphIndex, id: string): EntryPoint | undefined {
+  return dataOf(index).entries.get(id)
 }
 
-/**
- * What picking a search hit does: a function or a class goes to its beam; an entry point goes to the beam of its nodes
- * when they fit the budget (`beamFits`, the rule of the "Show full beam" button: the targets of a beam are always
- * drawn), and otherwise is picked the way a file is; a file goes to the overview with all its nodes selected. A hit the
- * graph does not know does nothing.
- */
-export function hitActions(index: GraphIndex, hit: SearchHit, budget: number = CANVAS_BUDGET): Action[] {
+export function entryNodes(index: GraphIndex, id: string): string[] {
+  return entryOf(index, id)?.nodes ?? []
+}
+
+/** A trail pages its roots as well as their calls, so even large entries can open directly. */
+export function hitActions(index: GraphIndex, hit: SearchHit): Action[] {
   switch (hit.type) {
     case "node": return index.nodeById.has(hit.id) ? [{ type: "showBeam", targets: [hit.id] }] : []
     case "entry": {
-      const nodes = entryNodes(index, hit.id)
-      if (nodes.length === 0) return []
-      return beamFits({ targets: nodes }, budget)
-        ? [{ type: "showBeam", targets: [...nodes] }]
-        : [{ type: "overview" }, { type: "select", ids: [...nodes] }]
+      const entry = entryOf(index, hit.id)
+      return entry && entry.nodes.length ? [{ type: "showTrail", targets: entry.nodes, entryPoint: entry.id }] : []
     }
     case "file":
       return index.fileByPath.has(hit.id)
@@ -681,7 +684,8 @@ function markNodes(nodes: CanvasNode[], marks: Marks, index: GraphIndex, hideTes
 
 /** Marks decorate fresh canvas nodes. No view changes the report, index or layout of another. */
 export function buildCanvas(index: GraphIndex, state: CanvasState, budget = CANVAS_BUDGET, report?: ChangeReport | null): CanvasModel {
-  if (state.view === "changes" && !report?.base) return { nodes: [], edges: [], radius: null, totalNodes: 0 }
+  // Trail lays out an ordered list of visits. It needs neither a file overview nor a blast radius.
+  if (state.view === "trail" || (state.view === "changes" && !report?.base)) return { nodes: [], edges: [], radius: null, totalNodes: 0 }
   const marks = report ? marksOf(report, index) : undefined
   const model = state.view === "beam" ? buildBeam(index, state, budget)
     : state.view === "changes" ? buildChanges(index, state, budget, marks!) : buildOverview(index, state, budget, marks)
@@ -746,6 +750,18 @@ export function carryOver(state: CanvasState, pairing: NodePairing, index: Graph
     beamTargets,
     expandedFiles: state.expandedFiles.flatMap((path) => pairing.files.get(path) ?? []),
     expandedFolders: state.expandedFolders.filter((path) => path !== "" && data.folders.has(path)),
+  }
+  // An entry id may have been reused by a different handler when two equal routes traded places.
+  if (state.entryPoint) {
+    const paired = state.view === "trail" ? carried.selection : beamTargets
+    const entry = data.entries.get(state.entryPoint)
+    if (!entry || paired.length !== entry.nodes.length || paired.some((id, i) => id !== entry.nodes[i])) {
+      return { state: reduce(carried, { type: "overview" }), lost: Math.max(1, lost.size) }
+    }
+  }
+  if (state.pathTo) carried.pathTo = follow(state.pathTo)
+  if (state.view === "trail" && (!carried.selection.length || carried.pathTo?.length === 0)) {
+    return { state: reduce(carried, { type: "overview" }), lost: Math.max(1, lost.size) }
   }
   const next = state.view === "beam" && beamTargets.length === 0 ? { ...carried, view: "overview" as const, extraUp: 0, extraDown: 0 } : carried
   return { state: next, lost: lost.size }

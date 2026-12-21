@@ -59,7 +59,8 @@ export function makeGraph(spec: GraphSpec): Graph {
   const unsureCount = edges.filter((e) => e.certainty === "unsure").length
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    settings: { effects: [], trailIgnore: [] },
     tool: { name: "codegraph", version: "0.0.0", typescript: "5.9.3" },
     generatedAt: "2026-01-01T00:00:00.000Z",
     root: "/test",
@@ -81,7 +82,7 @@ export function makeGraph(spec: GraphSpec): Graph {
 /** An empty report on the given graph, with the fields a test needs replaced. */
 export function makeReport(graph: Graph, over: Partial<ChangeReport> = {}): ChangeReport {
   return {
-    schemaVersion: 2, graph: graph.generatedAt,
+    schemaVersion: 3, graph: graph.generatedAt,
     base: { kind: "git", commit: "a".repeat(40), label: "HEAD", subject: "First", why: "uncommitted" },
     nodes: [], files: [], edges: { added: [], removed: [] }, entryPoints: { added: [], changed: [], removed: [] },
     affected: null, findings: [], layers: null, warnings: [], ...over,

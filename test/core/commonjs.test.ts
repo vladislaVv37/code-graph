@@ -498,8 +498,14 @@ app.listen(3000)
     `route:GET /users/:id -> handlers.${e}#one`,
     `script:app.${e} -> app.${e}#<module>`,
   ])
-  expect(externals(g)).toEqual([`app.${e}#<module>: express default 1`])
-  expect(counts(g)).toEqual({ unlinked: 0, memberCalls: 5 })
+  expect(externals(g)).toEqual([
+    `app.${e}#<module>: express app.get 2`,
+    `app.${e}#<module>: express app.listen 1`,
+    `app.${e}#<module>: express default 1`,
+    `handlers.${e}#list: express res.json 1`,
+    `handlers.${e}#one: express res.json 1`,
+  ])
+  expect(counts(g)).toEqual({ unlinked: 0, memberCalls: 3 })
 })
 
 for (const e of EXTS) test(`a route handler reached through a require written in place (.${e})`, () => {
@@ -559,7 +565,13 @@ app.listen(3000)
   ])
   expect(edgeList(g)).toEqual([`app.${e}#<module> -> named.${e}#<module> import sure`, `app.${e}#<module> -> routes.${e}#<module> import sure`])
   expect(externals(g)).toEqual([
-    `app.${e}#<module>: express default 1`, `named.${e}#<module>: express Router 1`, `routes.${e}#<module>: express Router 1`,
+    `app.${e}#<module>: express app.listen 1`,
+    `app.${e}#<module>: express app.use 4`,
+    `app.${e}#<module>: express default 1`,
+    `named.${e}#<module>: express Router 1`,
+    `named.${e}#<module>: express admin.get 1`,
+    `routes.${e}#<module>: express Router 1`,
+    `routes.${e}#<module>: express router.get 1`,
   ])
   expect(counts(g)).toEqual({ unlinked: 0, memberCalls: 7 })
 })

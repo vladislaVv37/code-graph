@@ -9,8 +9,10 @@ import { buildReport } from "../core/changes/report.js"
 import { shortTime } from "../core/changes/titles.js"
 import { blastRadius, blastReport } from "../core/graph/blast.js"
 import { analysisWarnings, scanWarnings } from "../core/graph/diagnostics.js"
-import { buildIndex } from "../core/graph/index.js"
+import { buildIndex, type GraphIndex } from "../core/graph/index.js"
+import { pathBetween, pathReport } from "../core/graph/path.js"
 import { resolveQuery, search } from "../core/graph/search.js"
+import { trail, trailReport } from "../core/graph/trail.js"
 import { indexProject, readToolVersion } from "../core/indexer/indexProject.js"
 import { readLayerRules } from "../core/indexer/projectConfig.js"
 import type { Graph } from "../core/model.js"
@@ -22,6 +24,7 @@ import { messages as m, type Messages } from "../i18n/index.js"
 import { DEFAULT_PORT, startServer } from "../server/server.js"
 import { formatBlast, formatChanges, formatStats } from "./format.js"
 import { openBrowser } from "./open.js"
+import { formatPath, formatTrail } from "./trail.js"
 
 export interface CliIO {
   stdout(text: string): void
@@ -36,6 +39,8 @@ const OPTIONS = {
   json: { type: "boolean" },
   out: { type: "string" },
   base: { type: "string" },
+  to: { type: "string" },
+  depth: { type: "string" },
   all: { type: "boolean" },
   name: { type: "string" },
   list: { type: "boolean" },
@@ -54,6 +59,7 @@ const FLAGS: Record<string, readonly string[]> = {
   serve: ["no-open", "no-changes", "port", "ignore"],
   index: ["out", "json", "ignore"],
   blast: ["json", "no-unsure", "ignore"],
+  trail: ["to", "depth", "all", "json", "no-unsure", "ignore"],
   diff: ["base", "all", "json", "ignore"],
   snapshot: ["name", "list", "delete", "delete-all", "ignore"],
 } as const
@@ -101,11 +107,20 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     io.stderr(m.badArguments(argv.join(" ")))
     return 1
   }
-  if (command === "blast" && positionals.length === 0) {
-    io.stderr(m.missingQuery)
+  const needsQuery = command === "blast" || command === "trail"
+  if (needsQuery && positionals.length === 0) {
+    io.stderr(command === "trail" ? m.trail.missingQuery : m.missingQuery)
     return 1
   }
-  const query = command === "blast" ? positionals.shift()! : ""
+  if (values.depth !== undefined && (!/^\d+$/.test(values.depth) || !Number.isSafeInteger(Number(values.depth)))) {
+    io.stderr(m.badArguments(m.trail.badDepth))
+    return 1
+  }
+  if (values.to !== undefined && (values.depth !== undefined || values.all)) {
+    io.stderr(m.badArguments(m.misplaced(values.all ? "all" : "depth", "trail --to")))
+    return 1
+  }
+  const query = needsQuery ? positionals.shift()! : ""
   if (positionals.length > 1) {
     io.stderr(m.badArguments(positionals.join(" ")))
     return 1
@@ -158,13 +173,39 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   }
 
   const index = buildIndex(graph)
-  const resolution = resolveQuery(index, query)
+  const resolution = select(index, query, !!values.json, io, command === "trail")
+  if (!resolution) return 2
+  const options = { includeUnsure: !values["no-unsure"] }
+  if (command === "trail") {
+    if (values.to !== undefined) {
+      const goal = select(index, values.to, !!values.json, io)
+      if (!goal) return 2
+      const report = pathReport(index, pathBetween(index, resolution.targets, goal.targets, options))
+      io.stdout(values.json ? JSON.stringify(report) : formatPath(report, m))
+      return report.path.found ? 0 : 2
+    }
+    const start = { nodes: resolution.targets, ...(resolution.entryPoint && { entryPoint: resolution.entryPoint }) }
+    const report = trailReport(index, trail(index, start, {
+      ...options, maxDepth: values.depth === undefined ? undefined : Number(values.depth),
+    }))
+    io.stdout(values.json ? JSON.stringify(report) : formatTrail(report, m, !!values.all))
+    return 0
+  }
+  const report = blastReport(index, blastRadius(index, resolution.targets, options))
+  io.stdout(values.json ? JSON.stringify(report, null, 2) : formatBlast(report, m))
+  return 0
+}
+
+/** The same lookup and diagnostic rules apply to blast, the start and the destination. */
+function select(index: GraphIndex, query: string, json: boolean, io: CliIO, keepEntry = false) {
+  const resolution = resolveQuery(index, query, { keepEntry })
+  const { graph } = index
   if (resolution.status === "not-found") {
     io.stderr(m.notFound(query))
     const hits = search(index, query, 5)
     if (hits.length) io.stderr(m.suggestions(hits.map(hit => hit.id)))
     for (const warning of analysisWarnings(graph)) io.stderr(m.changes.warning(warning))
-    return 2
+    return
   }
   if (resolution.status === "ambiguous") {
     // The id of an entry point does not say where it is (`route:GET /users~2`): every candidate carries its place
@@ -172,14 +213,12 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     const idWidth = candidates.reduce((width, c) => Math.max(width, c.id.length), 0)
     const where = (c: (typeof candidates)[number]) => (c.line === undefined ? c.file : `${c.file}:${c.line}`)
     const list = [m.ambiguous(query), ...candidates.map((c) => `  ${c.id.padEnd(idWidth)}  ${where(c)}`)].join("\n")
-    if (values.json) io.stderr(list)
+    if (json) io.stderr(list)
     else io.stdout(list)
     for (const warning of analysisWarnings(graph)) io.stderr(m.changes.warning(warning))
-    return 2
+    return
   }
-  const report = blastReport(index, blastRadius(index, resolution.targets, { includeUnsure: !values["no-unsure"] }))
-  io.stdout(values.json ? JSON.stringify(report, null, 2) : formatBlast(report, m))
-  return 0
+  return resolution
 }
 
 function snapshot(dir: string, values: Parsed["values"], io: CliIO): number {

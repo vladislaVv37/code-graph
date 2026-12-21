@@ -444,9 +444,11 @@ test("entry points are dimmed by the selection; a target from a test file surviv
     expect.arrayContaining(["file:test/price.test.js", "test/price.test.js#<module>"]))
 })
 
-test("clicks in the beam: an entry point selects its nodes, a 'more' node opens the next nodes, a frame stays open", () => {
+test("an entry opens its trail, a 'more' node opens the next nodes, a frame stays open", () => {
   const m = buildCanvas(shop, reduce(initialState, { type: "showBeam", targets: [PRICE] }))
-  expect(clickAction(shop, byId(m, "entry:route:GET /items"))).toEqual({ type: "select", ids: ["src/items.js#listItems"] })
+  expect(clickAction(shop, byId(m, "entry:route:GET /items"))).toEqual({
+    type: "showTrail", entryPoint: "route:GET /items", targets: ["src/items.js#listItems"],
+  })
   expect(clickAction(shop, { id: "more:up", type: "more", label: "", direction: "up", count: 3 })).toEqual({ type: "more", direction: "up" })
   expect(clickAction(shop, { id: "more:down", type: "more", label: "", direction: "down", count: 3 })).toEqual({ type: "more", direction: "down" })
   const ids = shop.nodesByFile.get("src/price.js")!.map((n) => n.id)
@@ -598,11 +600,13 @@ test("the beam view shows what the selection picked as its mark, and its edges d
   expect(edgeOf(m, "entry:route:GET /items->src/items.js#listItems")!.dim).toBe(true)
 })
 
-test("a search hit leads to a beam, or to the overview with a file selected", () => {
+test("a search hit leads to a beam, an entry trail or the overview with a file selected", () => {
   const first = (query: string) => search(shop, query, 1)[0]
   expect(hitActions(shop, first("priceOf"))).toEqual([{ type: "showBeam", targets: [PRICE] }])
   expect(first("/items")).toMatchObject({ type: "entry", label: "GET /items" })
-  expect(hitActions(shop, first("/items"))).toEqual([{ type: "showBeam", targets: ["src/items.js#listItems"] }])
+  expect(hitActions(shop, first("/items"))).toEqual([
+    { type: "showTrail", entryPoint: "route:GET /items", targets: ["src/items.js#listItems"] },
+  ])
   expect(first("src/price.js")).toMatchObject({ type: "file" })
   expect(hitActions(shop, first("src/price.js"))).toEqual([
     { type: "overview" }, { type: "select", ids: shop.nodesByFile.get("src/price.js")!.map((n) => n.id) }])
@@ -611,14 +615,15 @@ test("a search hit leads to a beam, or to the overview with a file selected", ()
   expect(hitActions(shop, { type: "file", id: "gone.js", label: "gone.js", file: "gone.js" })).toEqual([])
 })
 
-test("a search hit of an entry point that does not fit the budget selects its nodes in the overview", () => {
+test("an entry point always opens a trail, even when a beam would not fit the budget", () => {
   const entries = [41, 40, 3, 2].map((count) => ({ id: `export:big.js#e${count}`, kind: "export" as const, nodes: bigFileNodes.slice(0, count) }))
   const index = buildIndex(makeGraph({ nodes: bigFileNodes, edges: [], entryPoints: entries }))
   const hit = (count: number) => ({ type: "entry" as const, id: `export:big.js#e${count}`, label: `e${count}`, file: "big.js" })
-  expect(hitActions(index, hit(41))).toEqual([{ type: "overview" }, { type: "select", ids: bigFileNodes.slice(0, 41) }])
-  expect(hitActions(index, hit(40))).toEqual([{ type: "showBeam", targets: bigFileNodes.slice(0, 40) }])
-  expect(hitActions(index, hit(3), 2)).toEqual([{ type: "overview" }, { type: "select", ids: bigFileNodes.slice(0, 3) }])
-  expect(hitActions(index, hit(2), 2)).toEqual([{ type: "showBeam", targets: bigFileNodes.slice(0, 2) }])
+  for (const size of [41, 40, 3, 2]) {
+    expect(hitActions(index, hit(size))).toEqual([
+      { type: "showTrail", entryPoint: hit(size).id, targets: bigFileNodes.slice(0, size) },
+    ])
+  }
 })
 
 test("in a beam with nothing selected the beam's targets carry the mark", () => {

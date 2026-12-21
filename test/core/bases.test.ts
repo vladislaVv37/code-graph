@@ -36,7 +36,10 @@ test("two graphs are comparable when the tool, the compiler and what was given f
   expect(mismatch(masks(["b/**", "a/**"]), masks(["c/**", "a/**"]))).toEqual({ what: "ignore", earlier: "a/**, b/**", current: "a/**, c/**" })
   expect(mismatch({ ...g, analysis: { ignore: [], detectors: ["routes", "scripts"] } }, { ...g, analysis: { ignore: [], detectors: ["scripts", "routes"] } }))
     .toEqual({ what: "detectors", earlier: "routes, scripts", current: "scripts, routes" })
-  expect(mismatch({ ...g, schemaVersion: 1 } as unknown as Graph, g)).toMatchObject({ what: "schema", earlier: "1", current: "2" })
+  for (const schemaVersion of [1, 2]) {
+    expect(mismatch({ ...g, schemaVersion } as Graph, g)).toMatchObject({ what: "schema", earlier: String(schemaVersion), current: "3" })
+  }
+  expect(mismatch({ ...g, settings: { effects: [], trailIgnore: ["a.js"] } }, g)).toBeNull()
 })
 
 test("in a repository: HEAD, the commits before it, then the snapshots; the default follows the rules", () => {

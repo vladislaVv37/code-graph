@@ -5,7 +5,7 @@ import hljs from "highlight.js/lib/core"
 import javascript from "highlight.js/lib/languages/javascript"
 import typescript from "highlight.js/lib/languages/typescript"
 import xml from "highlight.js/lib/languages/xml"
-import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { baseId } from "../../../src/core/changes/baseId.js"
 import { lineDiff } from "../../../src/core/changes/lineDiff.js"
 import { directImporters, displayName, type GraphIndex } from "../../../src/core/graph/index.js"
@@ -25,6 +25,7 @@ export interface CodePanelProps {
   index: GraphIndex                   // the graph on the screen; a new one (after a refresh) asks for the code again
   id: string                          // the graph node whose code is shown
   changes?: { report: ChangeReport; inGit: boolean }
+  visit?: { step: number; line?: number }
   refreshing: boolean                 // a refresh is running: its button in the panel is disabled
   onRefresh(): void                   // what btn-refresh does
   onClose(): void
@@ -35,9 +36,21 @@ export interface CodePanelProps {
 export type CodeAnswer = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; source: NodeSource }
 
 /** The code as markup: highlight.js escapes the text it is given, so this is the only markup the panel inserts. */
-export function SourceCode({ source }: { source: NodeSource }) {
+export function SourceCode({ source, line }: { source: NodeSource; line?: number }) {
   const code = useMemo(() => hljs.highlight(source.code, { language: codeLanguage(source.file), ignoreIllegals: true }).value, [source])
-  return <pre className="code"><code className="hljs" dangerouslySetInnerHTML={{ __html: code }} /></pre>
+  const marker = useRef<HTMLSpanElement>(null)
+  const mark = !source.stale && line !== undefined && line >= source.startLine && line <= source.endLine
+  useLayoutEffect(() => {
+    if (mark) marker.current?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [source, line, mark])
+  // The source uses unwrapped lines. A separate strip keeps multi-line tokens and copy/paste intact.
+  return (
+    <pre className="code"><span className="source-block">
+      {mark && <span ref={marker} className="source-marker" data-testid="trail-line" data-line={line}
+        style={{ top: `${line - source.startLine}lh` }} role="mark" aria-label={m.trail.line(line)} />}
+      <code className="hljs" dangerouslySetInnerHTML={{ __html: code }} />
+    </span></pre>
+  )
 }
 
 function NeighbourList({ title, list, onSelect }: { title: string; list: Neighbour[]; onSelect(id: string): void }) {
@@ -80,10 +93,10 @@ export function useSource(index: GraphIndex, id: string, base?: string | null): 
 
 type ViewProps = CodePanelProps & { answer: CodeAnswer }
 
-function ChangedTabs({ index, id, answer, changes, onSelect, what, children }: ViewProps & {
+function ChangedTabs({ index, id, answer, changes, onSelect, what, children, visit }: ViewProps & {
   changes: NonNullable<CodePanelProps["changes"]>; what: WhatChanged; children: ReactNode
 }) {
-  const [active, setActive] = useState<"code" | "changes">("changes")
+  const [active, setActive] = useState<"code" | "changes">(visit ? "code" : "changes")
   const prefix = useId()
   const { report, inGit } = changes
   const base = report.base!
@@ -129,7 +142,7 @@ function ChangedTabs({ index, id, answer, changes, onSelect, what, children }: V
   )
 }
 
-function CodeBody({ index, id, answer, onSelect, what }: ViewProps & { what: WhatChanged | null }) {
+function CodeBody({ index, id, answer, onSelect, what, visit }: ViewProps & { what: WhatChanged | null }) {
   const node = index.nodeById.get(id)!
   const near = useMemo(() => neighbours(index, id), [index, id])
   const sites = useMemo(() => notCountedSites(index, id), [index, id])
@@ -142,7 +155,7 @@ function CodeBody({ index, id, answer, onSelect, what }: ViewProps & { what: Wha
       {node.doc && <p className="panel-doc">{node.doc}</p>}
       <a className="panel-link" href={editorLink(index.graph.root, node.file, node.startLine)}>{m.ui.openInEditor}</a>
 
-      {answer.status === "ready" && <SourceCode source={answer.source} />}
+      {answer.status === "ready" && <SourceCode source={answer.source} line={visit?.line} />}
       {answer.status === "loading" && <p className="panel-note" role="status">{m.ui.loadingCode}</p>}
       {answer.status === "failed" && <p className="panel-note" role="alert">{m.ui.codeFailed(answer.message)}</p>}
 
@@ -202,9 +215,10 @@ export function CodeView(props: ViewProps) {
   const body = <CodeBody {...props} what={what} />
   const source = answer.status === "ready" ? answer.source : undefined
   return (
-    <aside className="code-panel" data-testid="code-panel" aria-label={m.ui.codeOf(title)}>
+    <aside className="code-panel" data-testid="code-panel" data-trail={!!props.visit} aria-label={m.ui.codeOf(title)}>
       <header className="panel-head">
         <h2 className="panel-name" title={title}>{title}</h2>
+        {source && !source.stale && props.visit?.line && <span className="trail-place">{m.trail.line(props.visit.line)}</span>}
         <button type="button" className="button panel-close" aria-label={m.ui.closePanel} title={m.ui.closePanel} onClick={onClose}>✕</button>
       </header>
       <p className="panel-place path">{source ? `${source.file}:${source.startLine}-${source.endLine}` : node.file}</p>

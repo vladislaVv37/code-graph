@@ -30,6 +30,7 @@ export interface ScreenState {
   canvas: CanvasState
   anchor: string | undefined             // the canvas node the last action came from, if it came from one (CanvasProps.anchor)
   panel: string | undefined              // the graph node whose code panel is open
+  visit?: { step: number; line?: number } // a function can have several visits on one trail
   removed: string | undefined            // the earlier node shown in place of the current code panel
   // The latest request to bring something into sight: the canvas nodes that stand for its target on the canvas as it
   // was when the request was made, none when nothing stood for it there. `seq` grows with every request.
@@ -40,7 +41,7 @@ export interface ScreenState {
 export type Request =
   | { type: "act"; action: Action; anchor?: string }   // an action and the id of the canvas node clicked to make it
   | { type: "reindexed"; index: GraphIndex }
-  | { type: "openPanel"; id: string }
+  | { type: "openPanel"; id: string; visit?: ScreenState["visit"] }
   | { type: "openRemoved"; id: string }
   | { type: "closePanel" }
   | { type: "escape" }
@@ -63,6 +64,8 @@ export function shownReport({ changes }: ScreenState): ChangeReport | null {
  * a move after an unrelated layout.
  */
 function revealed(screen: ScreenState, target: RevealTarget): ScreenState {
+  // The ordered trail scrolls natively. A new search for the same entry resets its scroll and page.
+  if (screen.canvas.view === "trail") return { ...screen, reveal: { ids: [], seq: (screen.reveal?.seq ?? 0) + 1 } }
   const model = buildCanvas(screen.index, screen.canvas, undefined, shownReport(screen))
   const found = "file" in target ? [fileStandIn(model, target.file)]
     : "files" in target ? target.files.map(path => fileStandIn(model, path))
@@ -73,6 +76,9 @@ function revealed(screen: ScreenState, target: RevealTarget): ScreenState {
 
 function act(screen: ScreenState, action: Action, anchor: string | undefined): ScreenState {
   const canvas = reduce(screen.canvas, action)
+  if (action.type === "showTrail" || (screen.canvas.view === "trail" && canvas !== screen.canvas)) {
+    return { ...screen, canvas, anchor: undefined, panel: undefined, visit: undefined, removed: undefined }
+  }
   return canvas === screen.canvas && anchor === screen.anchor ? screen : { ...screen, canvas, anchor }
 }
 
@@ -117,16 +123,21 @@ export function reduceScreen(screen: ScreenState, request: Request): ScreenState
       const pairing = pairNodes(screen.index.graph, index.graph)
       const { state: canvas, lost } = carryOver(screen.canvas, pairing, index)
       const pair = screen.panel === undefined ? undefined : pairing.after(screen.panel)
-      const panel = pair !== undefined && !pair.ambiguous ? pair.after : undefined
-      const notice = lost > 0 || pair?.ambiguous ? m.ui.selectionLost : screen.notice
-      return { ...screen, index, canvas, anchor: undefined, panel, notice, removed: undefined,
+      // Step numbers and call lines belong to one graph, and must not mark a different call after refresh.
+      const panel = !screen.visit && pair !== undefined && !pair.ambiguous ? pair.after : undefined
+      const notice = lost && screen.canvas.view === "trail" ? m.trail.lost
+        : lost > 0 || pair?.ambiguous ? m.ui.selectionLost : screen.notice
+      return { ...screen, index, canvas, anchor: undefined, panel, visit: undefined, notice, removed: undefined,
         changes: { ...changes, report: undefined, status: "idle", error: undefined } }
     }
-    case "openPanel": return revealed({ ...screen, panel: request.id, removed: undefined }, { node: request.id })
+    case "openPanel": {
+      const next = { ...screen, panel: request.id, removed: undefined, visit: request.visit }
+      return request.visit ? next : revealed(next, { node: request.id })
+    }
     case "openRemoved": return { ...screen, panel: undefined, removed: request.id }
     case "closePanel":
     case "escape":
-      if (screen.panel !== undefined || screen.removed !== undefined) return { ...screen, panel: undefined, removed: undefined }
+      if (screen.panel !== undefined || screen.removed !== undefined) return { ...screen, panel: undefined, visit: undefined, removed: undefined }
       return request.type === "escape" ? act(screen, { type: "clear" }, undefined) : screen
     case "reveal": return revealed(screen, request.target)
   }

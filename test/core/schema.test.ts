@@ -5,7 +5,8 @@ import { tree } from "./helpers/tree.js"
 
 test("the graph says what was given from outside", () => {
   const graph = indexProject(tree({ "a.js": "function f() {}\n", "b/c.js": "" }), { ignore: ["b/**"] })
-  expect(graph.schemaVersion).toBe(2)
+  expect(graph.schemaVersion).toBe(3)
+  expect(graph.settings).toEqual({ effects: [], trailIgnore: [] })
   expect(graph.analysis).toEqual({ ignore: ["b/**"], detectors: defaultDetectors.map((d) => d.name) })
   expect(indexProject(tree({ "a.js": "" }), { detectors: [] }).analysis).toEqual({ ignore: [], detectors: [] })
 })

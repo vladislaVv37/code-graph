@@ -1,10 +1,13 @@
 import { parseLayers, type LayerRule } from "../changes/layers.js"
+import { EFFECT_KINDS, type EffectRule } from "../model.js"
 import type { ProjectView } from "../view/types.js"
 
 export interface ProjectConfig {
   ignore: string[]
   testFiles: string[] | null // null: default masks
   entryPoints: { file: string; function?: string; label?: string }[]
+  effects: EffectRule[]
+  trailIgnore: string[]
 }
 
 export const DEFAULT_TEST_FILES: string[] = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/test/**", "**/tests/**"]
@@ -25,6 +28,25 @@ function masks(value: unknown, key: string): string[] {
     throw new Error(CONFIG_FILE_NAME + ": " + key + " must be an array of non-empty strings.")
   }
   return value.map(normalMask)
+}
+
+function effectRules(value: unknown): EffectRule[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new Error(`${CONFIG_FILE_NAME}: effects must be an array.`)
+  return value.map((rule, i) => {
+    const at = `${CONFIG_FILE_NAME}: effects[${i}]`
+    if (!rule || !EFFECT_KINDS.includes(rule.kind)) {
+      throw new Error(`${at}.kind must be one of ${EFFECT_KINDS.join(", ")}.`)
+    }
+    for (const key of Object.keys(rule)) {
+      if (key !== "kind" && key !== "packages") throw new Error(`${at}: unknown option "${key}".`)
+    }
+    if (!Array.isArray(rule.packages) || !rule.packages.length
+      || rule.packages.some((p: unknown) => typeof p !== "string" || !p || /\s/.test(p))) {
+      throw new Error(`${at}.packages must be a non-empty array of package names.`)
+    }
+    return { kind: rule.kind, packages: rule.packages }
+  })
 }
 
 function configObject(view: ProjectView): Record<string, unknown> {
@@ -53,8 +75,8 @@ export function readLayerRules(view: ProjectView): LayerRule[] | null {
 export function readProjectConfig(view: ProjectView): ProjectConfig {
   const o = configObject(view)
   for (const key of Object.keys(o)) {
-    if (!["ignore", "testFiles", "entryPoints", "layers", "$schema"].includes(key)) {
-      throw new Error(`${CONFIG_FILE_NAME}: unknown option "${key}". Expected ignore, testFiles, entryPoints or layers.`)
+    if (!["ignore", "testFiles", "entryPoints", "layers", "effects", "trailIgnore", "$schema"].includes(key)) {
+      throw new Error(`${CONFIG_FILE_NAME}: unknown option "${key}". Expected ignore, testFiles, entryPoints, layers, effects or trailIgnore.`)
     }
   }
   const entries = o.entryPoints === undefined ? [] : o.entryPoints
@@ -70,5 +92,8 @@ export function readProjectConfig(view: ProjectView): ProjectConfig {
     }
     return entry as ProjectConfig["entryPoints"][number]
   })
-  return { ignore: masks(o.ignore, "ignore"), testFiles: o.testFiles === undefined ? null : masks(o.testFiles, "testFiles"), entryPoints }
+  return {
+    ignore: masks(o.ignore, "ignore"), testFiles: o.testFiles === undefined ? null : masks(o.testFiles, "testFiles"), entryPoints,
+    effects: effectRules(o.effects), trailIgnore: masks(o.trailIgnore, "trailIgnore"),
+  }
 }

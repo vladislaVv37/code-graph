@@ -42,7 +42,7 @@ test("uncommitted changes: the header, the counts, 'affected', the finding and t
   expect(out).toMatch(/^Removed\n  − legacy\s+total\.js \(was line 3\)$/m)
   expect(out).not.toContain("Already there before")
   expect(out.trimEnd().split("\n").at(-1)).toBe('Layer rules: none. Add "layers" to codegraph.config.json to check them (README, Configuration).')
-  expect(json).toMatchObject({ schemaVersion: 2, base: { kind: "git", label: "HEAD", why: "uncommitted" } })
+  expect(json).toMatchObject({ schemaVersion: 3, base: { kind: "git", label: "HEAD", why: "uncommitted" } })
   expect(json.nodes.map((c) => `${c.status} ${c.id}`)).toEqual(["changed total.js#total", "added total.js#formatTotal", "removed total.js#legacy"])
 })
 

@@ -34,7 +34,7 @@ obj[name]()
   ])
   expect(g.edges[0].lines).toEqual([3])
   const run = g.nodes.find((n) => n.id === "main.cjs#run")!
-  expect(run.externalCalls).toEqual([{ module: "<global>", name: "fetch", count: 1 }, { module: "node:fs", name: "readFileSync", count: 1 }])
+  expect(run.externalCalls).toEqual([{ module: "<global>", name: "fetch", count: 1, lines: [5] }, { module: "node:fs", name: "readFileSync", count: 1, lines: [4] }])
   expect(g.nodes.find((n) => n.id === "main.cjs#<module>")!.dynamicCalls).toBe(1)
   expect(g.stats.dynamicCalls).toBe(1)
   expect(g.stats.unlinkedReferences).toBe(0)
@@ -210,8 +210,8 @@ test("global functions declared by installed type packages are external calls", 
     "src/a.ts": 'export function run() { setTimeout(() => {}, 1); fetch("u"); parseInt("1") }\n',
   }))
   expect(g.nodes.find((n) => n.id === "src/a.ts#run")!.externalCalls).toEqual([
-    { module: "<global>", name: "fetch", count: 1 }, { module: "<global>", name: "parseInt", count: 1 },
-    { module: "<global>", name: "setTimeout", count: 1 },
+    { module: "<global>", name: "fetch", count: 1, lines: [1] }, { module: "<global>", name: "parseInt", count: 1, lines: [1] },
+    { module: "<global>", name: "setTimeout", count: 1, lines: [1] },
   ])
 })
 
@@ -301,17 +301,17 @@ export function run(obj, key) {
 ` }))
   const run = g.nodes.find((n) => n.id === "src/x.js#run")!
   expect(run.externalCalls).toEqual([
-    { module: "<global>", name: "Map", count: 1 },
-    { module: "<global>", name: "parseInt", count: 1 },
-    { module: "express", name: "Router", count: 1 },
-    { module: "express", name: "default", count: 1 },
-    { module: "express", name: "static", count: 1 },
-    { module: "fs", name: "promises.readFile", count: 1 },
-    { module: "node:fs", name: "promises.readFile", count: 1 },
-    { module: "node:fs", name: "readFileSync", count: 1 },
-    { module: "node:path", name: "join", count: 1 },
-    { module: "react", name: "memo", count: 1 },
-    { module: "react", name: "useState", count: 1 },
+    { module: "<global>", name: "Map", count: 1, lines: [18] },
+    { module: "<global>", name: "parseInt", count: 1, lines: [17] },
+    { module: "express", name: "Router", count: 1, lines: [15] },
+    { module: "express", name: "default", count: 1, lines: [14] },
+    { module: "express", name: "static", count: 1, lines: [16] },
+    { module: "fs", name: "promises.readFile", count: 1, lines: [10] },
+    { module: "node:fs", name: "promises.readFile", count: 1, lines: [9] },
+    { module: "node:fs", name: "readFileSync", count: 1, lines: [8] },
+    { module: "node:path", name: "join", count: 1, lines: [11] },
+    { module: "react", name: "memo", count: 1, lines: [12] },
+    { module: "react", name: "useState", count: 1, lines: [13] },
   ])
   expect(run.dynamicCalls).toBe(5)
   expect(g.stats.dynamicCalls).toBe(5)

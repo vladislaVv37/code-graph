@@ -1,4 +1,5 @@
 import { posix } from "node:path"
+import type ts from "typescript"
 import type { EntryPoint } from "../../model.js"
 import type { NodeTable } from "../nodes.js"
 import type { Packages } from "./packages.js"
@@ -14,6 +15,7 @@ export interface DetectorContext {
   table: NodeTable
   resolver: Resolver
   config: ProjectConfig
+  responseParameters?: Set<ts.ParameterDeclaration> // bindings seen in Express handlers, never inferred from the name
   packageJson: Record<string, unknown> | null     // package.json from the project root
   packages: Packages
   importedFiles: Set<string>                      // imports from non-test files only

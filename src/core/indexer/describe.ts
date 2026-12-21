@@ -1,10 +1,10 @@
 import ts from "typescript"
 
-const MAX_SIGNATURE = 200
+const MAX_DESCRIPTION = 200
 
 /** One line: every run of whitespace (line breaks included) becomes one space. */
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim()
-const clip = (s: string) => (s.length <= MAX_SIGNATURE ? s : `${s.slice(0, MAX_SIGNATURE - 1)}…`)
+const clip = (s: string) => s.length <= MAX_DESCRIPTION ? s : s.slice(0, MAX_DESCRIPTION - 1).replace(/[\uD800-\uDBFF]$/, "") + "…"
 const hasModifier = (n: ts.Node, kind: ts.SyntaxKind) =>
   ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === kind)
 
@@ -25,7 +25,7 @@ export const classSignature = (name: string) => clip(oneLine(`class ${name}`))
 function firstSentence(line: string): string | undefined {
   const dot = line.indexOf(". ")
   const sentence = (dot === -1 ? line : line.slice(0, dot + 1)).trim()
-  return sentence === "" ? undefined : sentence
+  return sentence === "" ? undefined : clip(sentence)
 }
 
 const lineOf = (sf: ts.SourceFile, pos: number) => sf.getLineAndCharacterOfPosition(pos).line

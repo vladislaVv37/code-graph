@@ -7,11 +7,12 @@
 // 3 install   a second new folder under the system temp folder gets a minimal package.json and the archive
 //             (`npm install --no-audit --no-fund --prefer-offline --ignore-scripts <archive>`: no install script runs).
 // 4 index     the installed `codegraph` command (node_modules/.bin) indexes test/fixtures/shop: exit code 0, 10 files.
-// 5 diff      outside git the installed command first finds no base, then compares with its own snapshot.
+// 5 trail     the route shows its response and a sure path to priceOf.
+// 6 diff      outside git the installed command first finds no base, then compares with its own snapshot.
 //             The project copy and CODEGRAPH_HOME each get a new folder.
-// 6 serve     the installed command serves the shop on a free port from 4610 up. Check its page, script,
+// 7 serve     the installed command serves the shop on a free port from 4610 up. Check its page, script,
 //             stylesheet and /api/graph with 10 files. The server must stop within 10 s.
-// 7 clean up  the four folders are removed, each only after checking that it is the folder this script made.
+// 8 clean up  the four folders are removed, each only after checking that it is the folder this script made.
 // Prints one line per step and a last line `package check: ok` or `package check: FAILED (<step>)`; exit code 0 or 1.
 // The server is stopped and the folders are removed also when a step fails. Nothing is written into the fixture; in the
 // repository only the prepack build writes, into dist/.
@@ -230,6 +231,24 @@ async function index() {
   return `${SHOP_FILES} files`
 }
 
+async function trail() {
+  const query = (...args) => {
+    const result = run(shim(), ["trail", "GET /items", SHOP, "--json", ...args], { cwd: state.app, timeout: 120_000 })
+    if (result.code !== 0) throw new Error(`exit code ${result.code}: ${tail(result.stderr || result.stdout)}`)
+    return JSON.parse(result.stdout)
+  }
+  const report = query()
+  const effect = report.trail.results[0]?.effect
+  if (report.entryPoint?.label !== "GET /items" || effect?.kind !== "response" || effect.lines[0] !== 4) {
+    throw new Error("the route did not lead to its response on line 4")
+  }
+  const { path, nodes } = query("--to", "priceOf")
+  if (!path.found || path.certainty !== "sure" || nodes.map(n => n.name).join("/") !== "listItems/priceOf") {
+    throw new Error("expected a sure path from listItems to priceOf")
+  }
+  return "GET /items, response and path to priceOf"
+}
+
 async function diff() {
   const project = makeFolder()
   state.env = { ...process.env, CODEGRAPH_HOME: makeFolder() }
@@ -287,7 +306,7 @@ async function serve() {
 
 // ---------- the run ----------
 
-const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["diff", diff], ["serve", serve]]
+const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["trail", trail], ["diff", diff], ["serve", serve]]
 let failed
 for (const [at, [name, step]] of steps.entries()) {
   const label = `${at + 1} ${name}:`

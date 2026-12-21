@@ -295,12 +295,15 @@ test("an entry point picked again in the search comes back into sight", async ({
   await page.goto("/")                                                       // "worker": the entry point of n399 (test/e2e/big-project.mjs)
   const n399 = "chain/m19.js#n399"
   await pick(page, "worker", "custom")
-  await expect(page.getByTestId("crumb-beam")).toBeVisible()
+  await expect(page.getByTestId("trail-node")).toHaveAttribute("data-id", n399)
+  await page.getByTestId("mode-beam").click()
+  await expect(page.getByTestId("crumb-beam")).toContainText("worker")
   await expect(node(page, n399)).toHaveCount(1)
   await expect.poll(() => inSight(page, n399)).toBe(true)
   await dragOutOfWindow(page, n399)
   await pick(page, "worker", "custom")
-  await expect.poll(() => inSight(page, n399)).toBe(true)
+  await expect(page.getByTestId("trail-node")).toHaveAttribute("data-id", n399)
+  await expect(page.getByTestId("trail-node")).toBeInViewport()
 })
 
 test("collapse all returns to the folders the overview opens by itself", async ({ page }) => {

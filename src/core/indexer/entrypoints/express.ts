@@ -2,7 +2,7 @@ import ts from "typescript"
 import { byCode } from "../../graph/index.js"
 import type { EntryPoint, GraphNode } from "../../model.js"
 import { createCommonJs, type CommonJs, type ModuleValue } from "../commonjs.js"
-import { isRequireCall, skipOuter, wrapperArguments } from "../nodes.js"
+import { importBindingOf, isRequireCall, memberChain, skipOuter, wrapperArguments } from "../nodes.js"
 import { forwardedReference } from "../resolve.js"
 import type { DetectorContext, EntryPointDetector } from "./types.js"
 
@@ -203,6 +203,32 @@ export const expressDetector: EntryPointDetector = {
 
     const sites: RouteSite[] = []
     const mounts = new Map<Router, Mount[]>()
+    // Keep the parameter declaration itself. A nested scope can reuse its spelling for a different object.
+    const markResponses = (handlers: Handler[]) => {
+      for (const h of handlers) {
+        const fn = "fn" in h ? h.fn : ctx.table.signatureOf(h.node)
+        if (!fn) continue
+        const params = fn.parameters.filter(p => !(ts.isIdentifier(p.name) && p.name.text === "this"))
+        const reply = params[params.length === 4 ? 2 : 1]
+        if (reply && ts.isIdentifier(reply.name)) ctx.responseParameters?.add(reply)
+      }
+    }
+    // A use() on an arbitrary plugin host is not Express middleware. Look for the same router at a
+    // route, a parent of a mounted router, or a known Express factory. Include unbound names in snippets.
+    type Owner = Router | string
+    const applications = new Set<Owner>()
+    const middleware: { owner: Owner; args: readonly ts.Expression[] }[] = []
+    const ownerOf = (receiver: ts.Expression, router: Router | undefined): Owner | undefined => {
+      if (router) return router
+      const root = skipOuter(receiver)
+      return ts.isIdentifier(root) ? root.getSourceFile().fileName + "#" + root.text : undefined
+    }
+    const expressFactory = (router: Router | undefined) => {
+      if (!router || !("expression" in router)) return false
+      const root = memberChain(router.expression)?.root
+      const spec = root && (ts.isIdentifier(root) ? importBindingOf(root, ctx.bundle.checker)?.specifier : root.arguments[0])
+      return spec && ts.isStringLiteralLike(spec) && spec.text === "express"
+    }
     // test files are not read: their routes are no entry points and their `use` calls are no mounts
     const files = ctx.files.filter((f) => !f.isTest).sort((a, b) => byCode(a.path, b.path))
     for (const file of files) {
@@ -217,9 +243,13 @@ export const expressDetector: EntryPointDetector = {
         if (path === undefined) return
         const handlers = handlersOf(chainPath !== undefined ? call.arguments : call.arguments.slice(1))
         if (handlers.length === 0) return
+        const base = chainPath !== undefined ? chain!.expression.expression : receiver
+        const router = routerOf(base)
+        const owner = ownerOf(base, router)
+        if (owner) applications.add(owner)
+        markResponses(handlers)
         sites.push({
-          method: call.expression.name.text.toUpperCase(), path, handlers, file: file.path,
-          router: routerOf(chainPath !== undefined ? chain!.expression.expression : receiver),
+          method: call.expression.name.text.toUpperCase(), path, handlers, file: file.path, router,
           line: sf.getLineAndCharacterOfPosition(call.expression.name.getStart(sf)).line + 1,
         })
       }
@@ -228,6 +258,11 @@ export const expressDetector: EntryPointDetector = {
         const prefix = routePath(first)
         if (prefix === undefined && first && ts.isStringLiteralLike(first)) return   // not a path we understand
         const parent = routerOf(call.expression.expression)
+        const owner = ownerOf(call.expression.expression, parent)
+        if (owner) {
+          if (expressFactory(parent)) applications.add(owner)
+          middleware.push({ owner, args: prefix !== undefined ? call.arguments.slice(1) : call.arguments })
+        }
         const mount = (args: readonly ts.Expression[]): void => {
           for (const a of args) {
             const e = skipOuter(a)
@@ -250,6 +285,11 @@ export const expressDetector: EntryPointDetector = {
       }
       ts.forEachChild(sf, visit)
     }
+
+    for (const owner of applications) {
+      if (typeof owner !== "string") for (const { parent } of mounts.get(owner) ?? []) if (parent) applications.add(parent)
+    }
+    for (const { owner, args } of middleware) if (applications.has(owner)) markResponses(handlersOf(args))
 
     // every chain of mounts up to a router that is mounted nowhere; a cycle stops the walk
     const prefixesOf = (router: Router | undefined, walking: Set<Router>): string[] => {

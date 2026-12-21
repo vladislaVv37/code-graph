@@ -2,6 +2,7 @@ import ts from "typescript"
 import { byCode } from "../graph/index.js"
 import type { CallSites, EdgeKind, ExternalCall, GraphEdge, GraphNode, UnresolvedCalls } from "../model.js"
 import { valueOfDeclaration } from "./commonjs.js"
+import { createMethodLookup } from "./external.js"
 import { filesThatRun, isMissingImport, runsCodeOnLoad, type ImportLink, type ImportSites } from "./imports.js"
 import {
   importBindingOf, isExportList, isExportsTarget, isRequireCall, isTypeOnlyAlias, memberChain, outermost, skipOuter, type ImportBinding,
@@ -85,9 +86,11 @@ const isIntrinsicTag = (tag: ts.JsxTagNameExpression): boolean =>
  * that function.
  */
 export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: Resolver, files: ScannedFile[],
-  imports: ImportLink[], sites: ReadonlyMap<ImportLink, ImportSites>, lazy: ReadonlySet<ImportLink>): EdgeResult {
+  imports: ImportLink[], sites: ReadonlyMap<ImportLink, ImportSites>, lazy: ReadonlySet<ImportLink>,
+  responses: ReadonlySet<ts.ParameterDeclaration>, localPackages: ReadonlySet<string>): EdgeResult {
   const { checker } = bundle
   const projectFiles = new Set(files.map((f) => bundle.sourceFile(f.path)))
+  const externalMethod = createMethodLookup(bundle, resolver, projectFiles, responses, localPackages)
   const edges = new Map<string, { edge: GraphEdge; lines: Set<number> }>()
   const externals = new Map<GraphNode, Map<string, ExternalCall>>()
   const dynamic = new Map<GraphNode, number>()
@@ -108,7 +111,7 @@ export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: 
     return { specifier: arg && ts.isStringLiteralLike(arg) ? arg : undefined, path: [] }
   }
 
-  const externalOf = (callee: ts.Expression): Omit<ExternalCall, "count"> | undefined => {
+  const externalOf = (callee: ts.Expression): Pick<ExternalCall, "name" | "module"> | undefined => {
     const chain = memberChain(callee)
     const binding = chain && rootBinding(chain)
     if (!chain || !binding?.specifier || !isPackageSpecifier(binding.specifier, bundle, projectFiles)) return undefined
@@ -150,13 +153,22 @@ export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: 
     entry.lines.add(line)
   }
 
-  const addExternal = (from: GraphNode, call: Omit<ExternalCall, "count">): void => {
+  const addExternal = (from: GraphNode, call: Pick<ExternalCall, "module" | "name">, line: number): void => {
     let calls = externals.get(from)
     if (!calls) externals.set(from, (calls = new Map()))
     const key = `${call.module}\n${call.name}`
     const existing = calls.get(key)
-    if (existing) existing.count++
-    else calls.set(key, { ...call, count: 1 })
+    if (!existing) calls.set(key, { module: call.module, name: call.name, count: 1, lines: [line] })
+    else {
+      existing.count++
+      // Nested calls are visited outside in. Keep the first distinct source lines even in a fluent chain.
+      const lines = existing.lines
+      if ((lines.length < 20 || line < lines[19]) && !lines.includes(line)) {
+        lines.push(line)
+        lines.sort((a, b) => a - b)
+        if (lines.length > 20) lines.pop()
+      }
+    }
   }
 
   const addDynamic = (site: ts.Node): void => {
@@ -260,14 +272,20 @@ export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: 
     }
     if (isMethodCall) readReceiver(callee, resolution.declarations)
     const external = externalOf(callee)
-    if (external) addExternal(from, external)
+    if (external) addExternal(from, external, line)
     else if ((ts.isCallExpression(site) || ts.isNewExpression(site)) && ts.isIdentifier(callee) && isExternalGlobal(callee)) {
-      addExternal(from, { module: "<global>", name: callee.text })
+      addExternal(from, { module: "<global>", name: callee.text }, line)
     }
-    else if (isUnlinkedTarget(resolution.declarations, bundle, projectFiles)) {
-      counters.unlinkedReferences++
-      record(from.file, "unlinked", line)
-    } else if (isMethodCall && resolution.declarations.length === 0) onNameMatch(from, accessedName(callee) ?? "", line)
+    else {
+      const method = isMethodCall ? externalMethod(callee, resolution.declarations) : undefined
+      if (method) addExternal(from, method, line)
+      if (isUnlinkedTarget(resolution.declarations, bundle, projectFiles)) {
+        counters.unlinkedReferences++
+        record(from.file, "unlinked", line)
+      } else if (isMethodCall && resolution.declarations.length === 0 && !method?.knownReceiver) {
+        onNameMatch(from, accessedName(callee) ?? "", line)
+      }
+    }
   }
 
   const onCall = (call: ts.CallExpression): void => {

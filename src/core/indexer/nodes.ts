@@ -8,6 +8,7 @@ import type { ScannedFile } from "./scan.js"
 
 export interface NodeTable {
   nodes: GraphNode[]
+  signatureOf(node: GraphNode): ts.SignatureDeclaration | undefined
   byDeclaration(decl: ts.Node): GraphNode | undefined    // declaration of a function, method, class or wrapper binding → node
   enclosing(node: ts.Node): GraphNode                    // nearest enclosing node; at the top level, the module node
   moduleOf(file: string): GraphNode
@@ -330,6 +331,7 @@ const hasDefaultModifier = (n: ts.Node) =>
 
 interface Entry {
   node: GraphNode
+  fn?: ts.SignatureDeclaration
   own: string             // name without the prefix given by the enclosing node
   sf: ts.SourceFile
   rank: number            // position of the file in the ordered file list
@@ -425,7 +427,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       ...(spec.member ? { member: true as const } : {}),
     }
     const entry: Entry = {
-      node, own: spec.own, sf, rank: file.rank, pos: spec.range.pos, start, end,
+      node, fn: spec.fn, own: spec.own, sf, rank: file.rank, pos: spec.range.pos, start, end,
       exportKeys: [...spec.keys, ...(spec.exportKeys ?? [])],
       parent: parent && entries.get(parent),
     }
@@ -720,6 +722,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
 
   return {
     nodes,
+    signatureOf: (node) => entries.get(node)?.fn,
     byDeclaration: (decl) => declarations.get(decl),
     enclosing,
     moduleOf,

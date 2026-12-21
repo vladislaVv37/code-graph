@@ -16,9 +16,12 @@ import { SearchBox } from "./panels/SearchBox.js"
 import { Summary } from "./panels/Summary.js"
 import { comparisonDue, noChanges, reduceScreen, shownReport, type Request, type RevealTarget, type ScreenState } from "./screen.js"
 import {
-  buildCanvas, clickAction, doubleClickAction, entryNodes, hitActions, initialFolders, initialState, selectionLabel,
+  beamFits, buildCanvas, clickAction, doubleClickAction, entryNodes, entryOf, hitActions, initialFolders, initialState, selectionLabel,
   type Action, type CanvasNode,
 } from "./state.js"
+import { buildWalk } from "./trail/model.js"
+import { TrailStrip, ViewSwitch } from "./trail/TrailStrip.js"
+import { TrailWorkspace } from "./trail/TrailWorkspace.js"
 
 type MoreNode = Extract<CanvasNode, { type: "more" }> & { direction: "up" | "down" | "changes" }
 type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; index: GraphIndex }
@@ -67,6 +70,11 @@ function Screen({ initial }: { initial: GraphIndex }) {
   const inGit = changes.options.some(option => option.info.kind === "git")
   const lines = useMemo(() => report ? summaryLines(report, inGit, m) : [], [report, inGit])
   const model = useMemo(() => buildCanvas(index, state, undefined, report), [index, state, report])
+  const walk = useMemo(() => state.view === "trail" ? buildWalk(index, state) : null, [index, state])
+  const entry = state.entryPoint ? entryOf(index, state.entryPoint) : undefined
+  const targets = state.selection.length ? state.selection : state.beamTargets
+  const subject = walk || inCurrentBeam || !state.selection.length ? entry : undefined
+  const destination = state.pathTo && selectionLabel(index, state.pathTo, state.hideTests)
   const label = useMemo(() => selectionLabel(index, state.selection, state.hideTests), [index, state.selection, state.hideTests])
   const beamLabel = useMemo(
     () => (state.view === "beam" ? selectionLabel(index, state.beamTargets, state.hideTests) : ""),
@@ -98,10 +106,19 @@ function Screen({ initial }: { initial: GraphIndex }) {
     send({ type: "reveal", target })
   }, [index, dispatch])
   const onSelectInPanel = useCallback((id: string) => {
-    dispatch({ type: "select", ids: [id] })
+    dispatch(state.view === "trail" ? { type: "showBeam", targets: [id] } : { type: "select", ids: [id] })
     send({ type: "reveal", target: { node: id } })
-  }, [dispatch])
+  }, [dispatch, state.view])
   const closePanel = useCallback(() => send({ type: "closePanel" }), [])
+  const onSureOnly = (on: boolean) => dispatch({ type: "setIncludeUnsure", value: !on })
+  const backToBeam = () => {
+    if (!state.pathTo) return
+    if (beamFits({ targets: state.pathTo })) dispatch({ type: "showBeam", targets: state.pathTo })
+    else {
+      dispatch({ type: "overview" })
+      dispatch({ type: "select", ids: state.pathTo })
+    }
+  }
 
   // Each click needs the picture on the screen. The list itself can stay the same across canvas updates.
   const picture = useRef({ screen, model })
@@ -127,6 +144,7 @@ function Screen({ initial }: { initial: GraphIndex }) {
   }, [])
 
   const pictured = useCallback(() => send({ type: "pictured" }), [])
+  useEffect(() => { if (walk && !changes.pictured) pictured() }, [walk, changes.pictured, pictured])
   const [saved, setSaved] = useState<string>()
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string>()
@@ -200,10 +218,10 @@ function Screen({ initial }: { initial: GraphIndex }) {
 
   return (
     <div className="app">
-      <header className="header">
+      <header className={targets.length ? "header with-modes" : "header"}>
         <div className="identity">
           <h1 className="project-name" title={project}>{project}</h1>
-          <span className="node-count" data-testid="node-count">{m.ui.nodesOnCanvas(model.totalNodes)}</span>
+          <span className="node-count" data-testid="node-count">{walk ? m.trail.total(walk.steps.length) : m.ui.nodesOnCanvas(model.totalNodes)}</span>
         </div>
         <SearchBox index={index} hideTests={state.hideTests} inputRef={searchField} onPick={onPick} />
         <nav className="crumbs">
@@ -227,19 +245,30 @@ function Screen({ initial }: { initial: GraphIndex }) {
           {state.view === "beam" && (
             <>
               <span className="crumb-separator" aria-hidden="true">›</span>
-              <span className="crumb crumb-beam" data-testid="crumb-beam" aria-current="page" title={m.ui.beamOf(beamLabel)}>
-                {m.ui.beamOf(beamLabel)}
+              <span className="crumb crumb-beam" data-testid="crumb-beam" aria-current="page" title={m.ui.beamOf(entry?.label ?? beamLabel)}>
+                {m.ui.beamOf(entry?.label ?? beamLabel)}
+              </span>
+            </>
+          )}
+          {walk && (
+            <>
+              <span className="crumb-separator" aria-hidden="true">›</span>
+              <span className="crumb crumb-beam" data-testid="crumb-trail" aria-current="page"
+                title={entry ? `${entry.label} · ${entry.file}:${entry.line}` : label}>
+                {entry?.label ?? label}{destination && ` → ${destination}`}
               </span>
             </>
           )}
         </nav>
+        {targets.length > 0 && <ViewSwitch targets={targets} entryPoint={subject?.id}
+          beam={inCurrentBeam || (state.view === "beam" && !state.selection.length)} trail={!!walk && !walk.path} dispatch={dispatch} />}
         <ChangesBar changes={changes} saving={saving} onToggle={() => send({ type: "toggleChanges" })}
           onPick={id => send({ type: "pickBase", id })} onSnapshot={snapshot} />
         <div className="header-actions">
-          <button type="button" className="button" data-testid="btn-collapse-all"
+          {!walk && <button type="button" className="button" data-testid="btn-collapse-all"
             onClick={() => dispatch({ type: "collapseAll", folders: initialFolders(index) })}>
             {m.ui.collapseAll}
-          </button>
+          </button>}
           <button type="button" className="button" data-testid="toggle-tests" aria-pressed={state.hideTests}
             onClick={() => dispatch({ type: "setHideTests", value: !state.hideTests })}>
             {m.ui.hideTests}
@@ -255,9 +284,14 @@ function Screen({ initial }: { initial: GraphIndex }) {
           {m.diagnostics.incomplete(`${m.diagnostics.syntax} · ${syntax.file}:${syntax.line}:${syntax.column}`, false)}
         </p>}
         <div className="strip">
-          {model.radius
+          {walk ? <TrailStrip walk={walk} destination={destination} back={backToBeam}
+              sureOnly={!state.includeUnsure} onSureOnly={onSureOnly} />
+            : model.radius
             ? <Summary label={label} radius={model.radius} sureOnly={!state.includeUnsure} currentBeam={inCurrentBeam}
-                onSureOnly={(on) => dispatch({ type: "setIncludeUnsure", value: !on })}
+                onSureOnly={onSureOnly}
+                paths={state.view === "beam" ? { index, show: start => dispatch({
+                  type: "showTrail", entryPoint: start.id, targets: start.nodes, pathTo: state.selection,
+                }) } : undefined}
                 onBeam={() => dispatch({ type: "showBeam", targets: state.selection })} />
             : report ? (
               <div className="summary" data-testid="change-summary">
@@ -286,9 +320,12 @@ function Screen({ initial }: { initial: GraphIndex }) {
         )}
       </section>
       <main className="workspace">
-        {report && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
-        <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : undefined} reveal={screen.reveal}
-          onFirstLayout={pictured} onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />
+        {report && !walk && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
+        {walk ? <TrailWorkspace key={JSON.stringify([graph, screen.reveal?.seq, state.includeUnsure, state.hideTests, !!walk.path])}
+          walk={walk} index={index} entry={entry} active={screen.visit?.step} closePanel={closePanel}
+          onStep={(id, step, line) => send({ type: "openPanel", id, visit: { step, line } })} />
+          : <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : undefined} reveal={screen.reveal}
+              onFirstLayout={pictured} onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />}
         {(refreshError !== undefined || screen.notice !== undefined ||
           changes.status === "failed" || saveError !== undefined || basesError !== undefined || empty !== undefined) && (
           <div className="workspace-alerts">
@@ -304,7 +341,7 @@ function Screen({ initial }: { initial: GraphIndex }) {
           <RemovedPanel report={report} index={index} id={screen.removed} inGit={inGit} onClose={closePanel} onSelect={onSelectInPanel} />
         )}
         {screen.panel !== undefined && (
-          <CodePanel index={index} id={screen.panel} refreshing={refreshing} onRefresh={refresh} onClose={closePanel}
+          <CodePanel index={index} id={screen.panel} visit={screen.visit} refreshing={refreshing} onRefresh={refresh} onClose={closePanel}
             onSelect={onSelectInPanel} changes={report ? { report, inGit } : undefined} />
         )}
       </main>

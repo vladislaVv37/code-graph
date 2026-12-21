@@ -1,5 +1,5 @@
 import type { Mismatch } from "../core/changes/mismatch.js"
-import type { FileChange, Finding, NodeChange } from "../core/model.js"
+import type { EdgeKind, EffectKind, FileChange, Finding, NodeChange, Trail } from "../core/model.js"
 import { en } from "./en.js"
 
 export interface Messages {
@@ -27,6 +27,17 @@ export interface Messages {
   unknownCommand(command: string, commands: string[]): string
   suggestions(names: string[]): string
   misplaced(flag: string, command: string): string
+  trail: {
+    note: string; title: string; radius: string; results: string; steps: string; showPath: string; path: string
+    from(name: string): string; pathTo(name: string): string; summary(counts: Trail["counts"]): string
+    hidden(n: number): string; more(n: number): string; back: string; previous: string
+    empty: string; truncated: string; cut: string; all: string; noPath: string; pathLimit: string
+    surePath: string; unsurePath: string; repeat(n: number): string; also: string; via: Record<EdgeKind, string>
+    badDepth: string; missingQuery: string; single: string; mode: string; fromEntry: string
+    lost: string; diagram: string; step(n: number): string; total(n: number): string; line(n: number): string
+    collapse(n: number): string; chain: string; unsure: string; withoutEffects(n: number): string
+    kind: Record<EffectKind, string>; access: Record<"read" | "write", string>
+  }
   progress: Record<"scan" | "program" | "nodes" | "entrypoints" | "edges", string>
   diagnostics: {
     syntax: string

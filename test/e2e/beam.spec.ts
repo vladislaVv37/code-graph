@@ -176,18 +176,21 @@ test.describe("inside a beam", () => {
     await expect(page.locator('[data-testid="node"][data-type="function"]')).toHaveCount(5)
   })
 
-  test("a click on an entry point selects its functions", async ({ page }) => {
+  test("a click on an entry opens its trail, then the full beam of its functions", async ({ page }) => {
     await page.goto("/")
     await page.getByTestId("search").fill("priceOf")
     await page.keyboard.press("Enter")
     await node(page, "entry:route:GET /items").click()
+    await expect(page.getByTestId("trail-entry")).toContainText("GET /items")
+    await expect(page.getByTestId("trail-node")).toHaveAttribute("data-id", "src/items.js#listItems")
+    await page.getByTestId("mode-beam").click()
     await expect(page.getByTestId("summary")).toContainText("listItems")
     await expect(node(page, "src/items.js#listItems")).toHaveAttribute("data-dim", "false")
     await expect(node(page, "src/price.js#priceOf")).toHaveAttribute("data-dim", "false")      // listItems calls it
-    await expect(node(page, "src/cart.js#total")).toHaveAttribute("data-dim", "true")
+    await expect(node(page, "src/cart.js#total")).toHaveCount(0)
     await expect(node(page, "entry:route:GET /items")).toHaveAttribute("data-dim", "false")
     await expect(node(page, "entry:script:server.js")).toHaveAttribute("data-dim", "false")   // its module calls listItems
-    await expect(node(page, "entry:script:bin/report.js")).toHaveAttribute("data-dim", "true")
+    await expect(node(page, "entry:script:bin/report.js")).toHaveCount(0)
   })
 })
 

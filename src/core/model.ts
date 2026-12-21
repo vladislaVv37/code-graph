@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 export type BaseInfo =
   | { kind: "git"; commit: string; label: string; subject: string; why?: "uncommitted" | "branch-point" | "last-commit" }
@@ -15,7 +15,7 @@ export interface BasesAnswer extends Bases { auto: boolean }      // auto: the s
 export const EMPTY_HASH = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
 
 export interface Graph {
-  schemaVersion: 2
+  schemaVersion: typeof SCHEMA_VERSION
   tool: { name: string; version: string; typescript: string }
   generatedAt: string            // ISO 8601
   root: string                   // absolute path of the root at indexing time; not part of identifiers
@@ -26,6 +26,7 @@ export interface Graph {
   unresolved: UnresolvedCalls[]  // calls that could lead to project functions but produced no link
   stats: IndexStats
   analysis: { ignore: string[]; detectors: string[] }   // given from outside: the --ignore masks and the names of the detectors that ran
+  settings: { effects: EffectRule[]; trailIgnore: string[] } // project settings, with masks expanded to file paths
   skipped: SkippedFile[]         // files the scan found and did not read, by path; stats.skippedFiles is their number
   imports: FileImport[]          // project imports, including a file importing itself, ordered by from, line, to
   packageImports: PackageImport[]   // every import of a package or a built-in module, ordered by file, line, package
@@ -86,15 +87,17 @@ export interface ExternalCall {
   module: string                 // "node:fs", "express", "<global>"
   name: string                   // "readFileSync", "fetch"
   count: number
+  lines: number[]                // first 20 source locations
 }
 
 export type EdgeKind = "call" | "ref" | "import" | "read"  // read: a value defined at the top level of another file
+export type Certainty = "sure" | "unsure"
 
 export interface GraphEdge {
   from: string                   // node id
   to: string                     // node id
   kind: EdgeKind
-  certainty: "sure" | "unsure"
+  certainty: Certainty
   reason?: "name-match" | "dispatch"   // only when unsure
   lines: number[]                // lines in the file of node `from` where the link occurs
 }
@@ -181,6 +184,43 @@ export interface BlastReport {
   unresolved: UnresolvedCalls[]  // entries that went into notCounted
 }
 
+export const EFFECT_KINDS = ["database", "network", "files", "process", "response", "storage", "output"] as const
+export type EffectKind = typeof EFFECT_KINDS[number]
+export interface EffectRule { kind: EffectKind; packages: string[] }
+
+export interface Effect extends ExternalCall {
+  kind: EffectKind
+  primary: boolean
+  access?: "read" | "write"
+}
+
+export interface TrailOptions { includeUnsure?: boolean; includeTests?: boolean; maxDepth?: number; maxSteps?: number }
+export interface TrailStart { entryPoint?: string; nodes: string[] }
+export interface TrailStep {
+  id: string
+  depth: number
+  parent: number | null          // step numbers are one-based
+  via: { kind: EdgeKind; certainty: Certainty; reason?: GraphEdge["reason"]; line: number } | null
+  repeat?: number                // may point forward after a shallower visit
+  effects: Effect[]
+  onSpine: boolean
+  cut?: true
+}
+export interface TrailResult { step: number; effect: Effect; alsoFrom: number[] }
+export interface Trail {
+  start: TrailStart
+  steps: TrailStep[]
+  results: TrailResult[]
+  truncated: boolean
+  counts: { steps: number; onSpine: number; results: number; unsureSteps: number }
+}
+export interface PathOptions { includeUnsure?: boolean; includeTests?: boolean; maxVisited?: number }
+export type Path =
+  | { found: true; certainty: Certainty; steps: Pick<TrailStep, "id" | "via">[] }
+  | { found: false; truncated: boolean }
+export interface TrailReport { trail: Trail; nodes: GraphNode[]; entryPoint?: EntryPoint; note: string; warnings?: string[] }
+export interface PathReport { path: Path; nodes: GraphNode[]; note: string; warnings?: string[] }
+
 export interface SearchHit {
   type: "node" | "file" | "entry"
   id: string
@@ -204,7 +244,7 @@ export interface NodeSource {
 }
 
 export interface ChangeReport {
-  schemaVersion: 2
+  schemaVersion: typeof SCHEMA_VERSION
   base: BaseInfo | null
   graph: string                              // Graph.generatedAt of the current graph
   nodes: NodeChange[]

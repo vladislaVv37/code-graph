@@ -3,7 +3,7 @@ import type { GraphNode, SearchHit } from "../model.js"
 import { byCode, displayName, type GraphIndex } from "./index.js"
 
 export type QueryResolution =
-  | { status: "found"; targets: string[] }
+  | { status: "found"; targets: string[]; entryPoint?: string }
   | { status: "ambiguous"; candidates: SearchHit[] }
   | { status: "not-found" }
 
@@ -85,11 +85,11 @@ const covers = (a: Set<string>, b: Set<string>) => [...b].every((id) => a.has(id
  * point labels; matches that stand for the same nodes as an earlier one, or for part of the nodes of another one,
  * are dropped, so that the export of a class does not compete with the class. More than one left is ambiguous.
  */
-export function resolveQuery(index: GraphIndex, query: string): QueryResolution {
+export function resolveQuery(index: GraphIndex, query: string, options: { keepEntry?: boolean } = {}): QueryResolution {
   if (index.nodeById.has(query)) return { status: "found", targets: [query] }
 
   const entry = index.graph.entryPoints.find((e) => e.id === query)
-  if (entry) return { status: "found", targets: [...entry.nodes] }
+  if (entry) return { status: "found", targets: [...entry.nodes], ...(options.keepEntry && { entryPoint: entry.id }) }
 
   const byId = <T extends { id: string }>(a: T, b: T) => byCode(a.id, b.id)
   const path = query.replace(/\\/g, "/").replace(/^\.\//, "")
@@ -127,6 +127,13 @@ export function resolveQuery(index: GraphIndex, query: string): QueryResolution 
   }))
 
   if (left.length === 0) return { status: "not-found" }
-  if (left.length === 1) return { status: "found", targets: left[0].targets }
+  if (left.length === 1) {
+    const { hit, targets } = left[0]
+    // A package export and its implementation can name the same node. A trail keeps the requested label.
+    const named = options.keepEntry && (hit.type === "entry" ? hit : matches.find(candidate =>
+      candidate.hit.type === "entry" && candidate.hit.label === query && candidate.targets.length === targets.length
+      && candidate.targets.every(id => left[0].set.has(id)))?.hit)
+    return { status: "found", targets, ...(named && { entryPoint: named.id }) }
+  }
   return { status: "ambiguous", candidates: left.map((m) => m.hit) }
 }
