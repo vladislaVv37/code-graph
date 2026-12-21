@@ -30,6 +30,24 @@
   .summary { gap: 12px; }
   .summary-line { white-space: normal; flex-wrap: wrap; gap: 2px 12px; overflow-wrap: anywhere; }
 }
+/* Keep header height steady on selection so the first click cannot move a node away from the second. */
+@media (min-width: 1100px) and (max-width: 1519px) {
+  .header.with-modes {
+    grid-template-columns: clamp(104px, 9.5vw, 144px) clamp(108px, 24vw - 156px, 214px) minmax(0, 1fr) auto auto auto;
+    gap: 5px;
+    padding-inline: 10px;
+  }
+  .header .node-count { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .header.with-modes :is(.changes-bar, .header-actions) { gap: 4px; }
+  .header.with-modes :is(.button, .view-switch button) { padding-inline: 5px; }
+  .header.with-modes .base-picker { max-width: clamp(86px, 40vw - 354px, 190px); }
+  .header.with-modes .crumb { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .header.with-modes button.crumb { min-width: 32px; flex-shrink: .3; }
+  .header.with-modes .crumb-beam { flex-basis: 50%; }
+}
+@media (min-width: 1100px) and (max-width: 1259px) {
+  .header.with-modes :is(.button, .view-switch, .base-picker, .crumb) { font-size: var(--size-small); }
+}
 @media (max-width: 1099px) {
   .header.with-modes {
     grid-template-columns: 128px minmax(145px, 1fr) minmax(0, 1fr) auto auto;

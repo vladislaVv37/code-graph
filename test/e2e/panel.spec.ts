@@ -241,6 +241,24 @@ test.describe("a window where the graph does not fit next to the panel", () => {
 test.describe("a window the overview does not fit", () => {
   test.use({ viewport: { width: 1100, height: 340 } })             // the canvas is 236 px high: the last row of the shop is below it
 
+  test("a wide typeface and a comparison picker leave the Overview button clickable", async ({ page }) => {
+    await page.route("**/api/bases", route => route.fulfill({ json: {
+      auto: false, default: "session", options: [{ id: "session", info: { kind: "session", startedAt: new Date().toISOString() } }],
+    } }))
+    await page.goto("/")
+    await page.addStyleTag({ content: ".header, .header button { font-family: Verdana, sans-serif; letter-spacing: 1px }" })
+    await expect(page.getByTestId("base-picker")).toBeVisible()
+    await page.getByTestId("search").fill("base")
+    await page.keyboard.press("Enter")
+    await expect(page.getByTestId("crumb-beam")).toBeVisible()
+    const overview = page.getByTestId("crumb-overview")
+    const modes = page.getByTestId("mode-beam")
+    const box = (await overview.boundingBox())!
+    expect(box.x + box.width).toBeLessThanOrEqual((await modes.boundingBox())!.x)
+    await overview.click()
+    await expect(page.getByTestId("crumb-beam")).toBeHidden()
+  })
+
   test("a reveal the canvas cannot show is dropped for good, not made after a later layout", async ({ page }) => {
     await page.goto("/")
     await expect(page.locator('[data-testid="node"]')).toHaveCount(10)
