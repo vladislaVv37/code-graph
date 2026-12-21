@@ -1,0 +1,150 @@
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { setImmediate } from "node:timers/promises"
+import { expect, onTestFinished, test, vi } from "vitest"
+import { runMcp } from "../../src/mcp/server.js"
+import { tree } from "../core/helpers/tree.js"
+
+const version = "io.modelcontextprotocol/protocolVersion"
+const capabilities = "io.modelcontextprotocol/clientCapabilities"
+const meta = { [version]: "2026-07-28", [capabilities]: {} }
+const fixture = () => tree({ "main.ts": "export function show() { return 3 }\nshow()" })
+const tool = (name: string, args: unknown = {}) => ({ name, arguments: args })
+
+function connection(root: string, legacy = false) {
+  const input = new PassThrough(), output = new PassThrough()
+  const logs: string[] = [], replies: Record<string, any>[] = []
+  const done = runMcp({ root, input, output, version: "0.1.0", log: s => logs.push(s) })
+  onTestFinished(async () => { input.end(); await done })
+  output.setEncoding("utf8")
+  output.on("data", s => {
+    expect(s.endsWith("\n")).toBe(true)
+    for (const line of s.slice(0, -1).split("\n")) {
+      const message = JSON.parse(line)
+      expect(message.jsonrpc).toBe("2.0")
+      replies.push(message)
+    }
+  })
+  function send(id: number | undefined, method: string, params = {}) {
+    input.write(JSON.stringify({ jsonrpc: "2.0", method, id, params: { ...(!legacy && { _meta: meta }), ...params } }) + "\n")
+  }
+  async function reply(id: number | undefined) {
+    await vi.waitFor(() => expect(replies.find(r => r.id === id)).toBeDefined(), { timeout: 10_000, interval: 5 })
+    return replies.find(r => r.id === id)!
+  }
+  async function ask(id: number, method: string, params?: object) {
+    send(id, method, params)
+    return reply(id)
+  }
+  return { input, done, logs, replies, send, ask, reply }
+}
+
+function text(result: Record<string, any>) {
+  expect(result.content).toEqual([{ type: "text", text: expect.any(String) }])
+  expect(result.structuredContent).toBeUndefined()
+  const parsed = JSON.parse(result.content[0].text)
+  expect(JSON.stringify(parsed)).toBe(result.content[0].text)
+  return parsed
+}
+
+test("discover and list do not index, only tools are advertised, unknown arguments give correctable errors", async () => {
+  const c = connection(fixture())
+  const result = (await c.ask(1, "server/discover")).result
+  expect(result).toMatchObject({ resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } })
+  expect(result.capabilities).toEqual({ tools: {} })
+  expect(result.instructions.length).toBeLessThanOrEqual(500)
+  expect(result.instructions).toMatch(/blast_radius.*src\/file.ts#name.*changes/)
+  const list = (await c.ask(2, "tools/list")).result
+  expect(list.resultType).toBe("complete")
+  expect(list.nextCursor).toBeUndefined()
+  expect(list.tools.map((t: any) => t.name)).toEqual(["overview", "find", "blast_radius", "function", "trail", "changes"])
+  for (const t of list.tools) {
+    expect(t.annotations.readOnlyHint).toBe(true)
+    expect(t.inputSchema.additionalProperties).toBe(false)
+  }
+  expect(c.logs).toEqual([])
+  const invalid = (await c.ask(3, "tools/call", tool("overview", { typo: true }))).result
+  expect(invalid.isError).toBe(true)
+  expect(text(invalid).error).toContain("typo")
+  const find = (await c.ask(4, "tools/call", tool("find", { query: "show" }))).result
+  expect(find.resultType).toBe("complete")
+  expect(text(find).results[0].id).toBe("main.ts#show")
+  c.input.end()
+  await c.done
+})
+
+test("malformed input and version errors never pin a legacy connection or break the next request", async () => {
+  const c = connection(fixture())
+  c.input.write("invalid JSON\r\n")
+  expect((await c.reply(undefined)).error.code).toBe(-32700)
+  expect((await c.ask(1, "tools/list", { _meta: {} })).error.code).toBe(-32602)
+  expect((await c.ask(2, "server/discover")).result.supportedVersions).toContain(meta[version])
+  expect((await c.ask(3, "tools/list")).result.tools).toHaveLength(6)
+  expect((await c.ask(4, "tools/list", { _meta: { [version]: meta[version] } })).error.code).toBe(-32602)
+  const unsupported = await c.ask(5, "tools/list", { _meta: { ...meta, [version]: "2099-01-01" } })
+  expect(unsupported.error).toMatchObject({ code: -32022, data: { supported: [meta[version]], requested: "2099-01-01" } })
+  expect((await c.ask(6, "tools/list", { _meta: { [capabilities]: {} } })).error.code).toBe(-32602)
+  expect((await c.ask(7, "unknown")).error.code).toBe(-32601)
+  expect((await c.ask(8, "tools/call", tool("not_a_tool"))).error.code).toBe(-32602)
+  c.send(undefined, "notifications/unknown")
+  const response = (await c.ask(9, "tools/call", tool("function", { id: "missing" }))).result
+  expect(response.isError).toBe(true)
+  expect(text(response).error).toMatch(/find/)
+  expect(c.replies).toHaveLength(10)
+})
+
+test("an unsolicited notification and a non-string version cannot select a protocol generation", async () => {
+  const c = connection(fixture())
+  c.input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/unknown" }) + "\n")
+  expect((await c.ask(1, "tools/list", { _meta: { ...meta, [version]: 123 } })).error?.code).toBe(-32602)
+  expect((await c.ask(2, "server/discover")).result?.resultType).toBe("complete")
+  expect((await c.ask(3, "tools/list")).result?.resultType).toBe("complete")
+  expect(c.replies).toHaveLength(3)
+})
+
+test.each(["2025-11-25", "2025-06-18", "2099-01-01"])("legacy initialization with %s, ping, list and call", async protocolVersion => {
+  const c = connection(fixture(), true)
+  const init = await c.ask(1, "initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } })
+  expect(init.result.protocolVersion).toBe(protocolVersion === "2099-01-01" ? "2025-11-25" : protocolVersion)
+  c.send(undefined, "notifications/initialized")
+  expect((await c.ask(2, "ping")).result).toBeDefined()
+  expect((await c.ask(3, "tools/list")).result.tools).toHaveLength(6)
+  const find = (await c.ask(4, "tools/call", tool("find", { query: "show" }))).result
+  expect(find.resultType).toBeUndefined()
+  expect(text(find).results[0].id).toBe("main.ts#show")
+  expect(c.replies).toHaveLength(4)
+})
+
+test("three back-to-back tool calls keep their own ids and share one build", async () => {
+  const c = connection(fixture())
+  c.send(40, "tools/call", tool("overview"))
+  c.send(20, "tools/call", tool("find", { query: "show" }))
+  c.send(60, "tools/call", tool("blast_radius", { target: "show" }))
+  expect(text((await c.reply(40)).result).summary.files).toBe(1)
+  expect(text((await c.reply(20)).result).results[0].id).toBe("main.ts#show")
+  expect(text((await c.reply(60)).result).targets).toEqual(["main.ts#show"])
+  expect(c.logs.filter(s => s.startsWith("Indexing"))).toHaveLength(1)
+  expect(c.replies).toHaveLength(3)
+})
+
+test("a cancelled first request leaves a usable index and a pending rebuild notice", async () => {
+  const c = connection(fixture())
+  await c.ask(1, "server/discover")
+  c.send(2, "tools/call", tool("overview"))
+  for (let i = 0; !c.logs.length && i < 100; i++) await setImmediate()
+  expect(c.logs.length).toBeGreaterThan(0)
+  c.send(undefined, "notifications/cancelled", { requestId: 2 })
+  const next = await c.ask(3, "tools/call", tool("overview"))
+  expect(text(next.result)).toMatchObject({ rebuilt: true, summary: { files: 1 } })
+  expect(c.logs.filter(s => s.startsWith("Indexing"))).toHaveLength(1)
+  expect(c.replies.some(r => r.id === 2 && r.result)).toBe(false)
+})
+
+test("a missing root is reported to the caller after a successful startup", async () => {
+  const root = fixture(), c = connection(join(root, "absent"))
+  expect((await c.ask(1, "server/discover")).result).toBeDefined()
+  const result = (await c.ask(2, "tools/call", tool("overview"))).result
+  expect(result.isError).toBe(true)
+  expect(text(result).error).toMatch(/directory not found/i)
+  expect(text(result).error.replaceAll("\\", "/")).not.toContain(root.replaceAll("\\", "/"))
+})

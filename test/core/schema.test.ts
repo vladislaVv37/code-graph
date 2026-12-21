@@ -5,10 +5,16 @@ import { tree } from "./helpers/tree.js"
 
 test("the graph says what was given from outside", () => {
   const graph = indexProject(tree({ "a.js": "function f() {}\n", "b/c.js": "" }), { ignore: ["b/**"] })
-  expect(graph.schemaVersion).toBe(3)
+  expect(graph.schemaVersion).toBe(4)
   expect(graph.settings).toEqual({ effects: [], trailIgnore: [] })
   expect(graph.analysis).toEqual({ ignore: ["b/**"], detectors: defaultDetectors.map((d) => d.name) })
   expect(indexProject(tree({ "a.js": "" }), { detectors: [] }).analysis).toEqual({ ignore: [], detectors: [] })
+})
+
+test("file size includes the original line endings and all bytes of a UTF-8 character", () => {
+  const source = "// \u03bb\r\nexport const x = 1\r\n"
+  const graph = indexProject(tree({ "a.js": source, "empty.ts": "" }))
+  expect(graph.files.map(file => file.bytes)).toEqual([Buffer.byteLength(source), 0])
 })
 
 test("every skipped file is listed with its reason", () => {

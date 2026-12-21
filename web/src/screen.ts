@@ -76,6 +76,10 @@ function revealed(screen: ScreenState, target: RevealTarget): ScreenState {
 
 function act(screen: ScreenState, action: Action, anchor: string | undefined): ScreenState {
   const canvas = reduce(screen.canvas, action)
+  if (action.type === "showActivity") {
+    return { ...screen, canvas, changes: { ...screen.changes, on: false }, panel: undefined, visit: undefined,
+      anchor: undefined, removed: undefined }
+  }
   if (action.type === "showTrail" || (screen.canvas.view === "trail" && canvas !== screen.canvas)) {
     return { ...screen, canvas, anchor: undefined, panel: undefined, visit: undefined, removed: undefined }
   }

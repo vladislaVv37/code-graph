@@ -1,19 +1,21 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { extname, isAbsolute, join, relative, resolve } from "node:path"
+import { extname, isAbsolute, relative, resolve } from "node:path"
 import { BaseError, baseErrorText, comparisonBases, listBases, loadBase, noBaseWarnings, warningTexts } from "../core/bases.js"
 import { parseBaseId } from "../core/changes/baseId.js"
 import { LayerConfigError } from "../core/changes/layers.js"
 import { buildReport } from "../core/changes/report.js"
-import { earlierFromGit, earlierSource, gitDifferences, type BaseWarning } from "../core/git/earlier.js"
-import { findRepo, resolveCommit, type GitRepo } from "../core/git/git.js"
-import { indexProject } from "../core/indexer/indexProject.js"
+import { commitCache } from "../core/git/cache.js"
+import { earlierSource, gitDifferences } from "../core/git/earlier.js"
+import { findRepo, resolveCommit } from "../core/git/git.js"
 import { readLayerRules } from "../core/indexer/projectConfig.js"
-import type { BaseInfo, BasesAnswer, Graph } from "../core/model.js"
+import type { ActivityPage, BaseInfo, BasesAnswer, Graph } from "../core/model.js"
 import { isSnapshotName, saveSnapshot, SnapshotError } from "../core/snapshots/store.js"
 import { readNodeSource } from "../core/source.js"
 import { diskView } from "../core/view/disk.js"
 import { messages as m } from "../i18n/index.js"
+import { readActivity } from "../mcp/activity.js"
+import { projectFingerprint } from "../mcp/fingerprint.js"
 
 export const DEFAULT_PORT = 4517
 
@@ -25,6 +27,7 @@ export interface ServerOptions {
   port?: number                    // DEFAULT_PORT when omitted; 0 means any free port
   ignore?: string[]
   autoChanges?: boolean
+  before?: string                // fingerprint taken before the initial index
 }
 export interface RunningServer { url: string; port: number; close(): Promise<void> }
 
@@ -34,17 +37,6 @@ const CONTENT_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml",
   ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".map": "application/json; charset=utf-8",
 }
-
-const LOCK_FILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "node_modules/.package-lock.json"]
-
-function dependencyStamp(root: string): string {
-  return LOCK_FILES.map(file => {
-    const stat = statSync(join(root, file), { throwIfNoEntry: false })
-    return stat ? `${stat.size}:${stat.mtimeMs}` : "-"
-  }).join("|")
-}
-
-interface CachedCommit { graph: Graph; warnings: BaseWarning[]; stamp: string }
 
 /** Keep no more than 1 KiB even when a request arrives in many chunks. */
 async function snapshotBody(req: IncomingMessage): Promise<{ name?: string } | null> {
@@ -84,25 +76,11 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
   let graph = initial.graph
   let refreshed = false
   const session = () => refreshed ? initial : undefined
-  const cache = new Map<string, CachedCommit>()
-
-  function commitGraph(id: string, repo: GitRepo, commit: string, diff: ReturnType<typeof gitDifferences>): CachedCommit {
-    // Only the earlier indexing knows which changed paths outside the project the compiler actually used.
-    const stamp = dependencyStamp(rootDir) + "|" + diff.outsideKey
-    let entry = cache.get(id)
-    if (!entry || entry.stamp !== stamp) {
-      const earlier = earlierFromGit(rootDir, repo, commit, { current: graph, ignore }, diff)
-      // The CLI indexes immediately before comparing. Here an edit can be reverted
-      // between Refresh and this request, so a clean tree need not match our graph.
-      const committed = earlier.graph === graph ? indexProject(rootDir, { view: earlier.view, ignore }) : earlier.graph
-      // The view depends on the working tree and must not outlive the request.
-      entry = { graph: committed, warnings: earlier.warnings.filter(w => w.kind !== "settings-differ"), stamp }
-    }
-    cache.delete(id)
-    cache.set(id, entry)
-    if (cache.size > 2) cache.delete(cache.keys().next().value!)
-    return diff.settings ? { ...entry, warnings: [diff.settings, ...entry.warnings] } : entry
-  }
+  const commitGraph = commitCache(rootDir, ignore)
+  const fingerprint = projectFingerprint(rootDir, ignore)
+  // A graph built during an edit must not be marked as the same version as a later MCP answer.
+  const stable = (before?: string) => before && before === fingerprint() ? before : ""
+  let v = stable(options.before)
 
   function commitRepo(id: string) {
     const repo = findRepo(rootDir)
@@ -127,7 +105,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
         if (!commit) throw new BaseError("not-found", id)
         info = { kind: "git", commit: ref.commit, subject: commit.subject, label: ref.commit.slice(0, 7) + " " + commit.subject }
       }
-      const earlier = commitGraph(id, repo, ref.commit, gitDifferences(rootDir, repo, ref.commit, available?.git))
+      const earlier = commitGraph(graph, repo, ref.commit, gitDifferences(rootDir, repo, ref.commit, available?.git))
       return buildReport(earlier.graph, graph, rules, info, warningTexts(earlier.warnings, m))
     }
     try {
@@ -182,6 +160,11 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     if (path.startsWith("/api/")) {
       const wrongMethod = () => fail(res, 405, m.server.wrongMethod)
       if (path === "/api/graph") return method === "GET" ? json(res, 200, graph) : wrongMethod()
+      if (path === "/api/activity") {
+        if (method !== "GET") return wrongMethod()
+        const page: ActivityPage = { ...readActivity(rootDir, query.get("after")), v, generatedAt: graph.generatedAt }
+        return json(res, 200, page)
+      }
       if (path === "/api/bases") {
         if (method !== "GET") return wrongMethod()
         const answer: BasesAnswer = { ...listBases(rootDir, session()), auto: autoChanges }
@@ -207,7 +190,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
           const repo = commitRepo(base)
           if (!resolveCommit(repo, ref.commit)) throw new BaseError("not-found", base)
           const diff = gitDifferences(rootDir, repo, ref.commit)
-          const earlier = commitGraph(base, repo, ref.commit, diff)
+          const earlier = commitGraph(graph, repo, ref.commit, diff)
           if (!earlier.graph.nodes.some(n => n.id === id)) return fail(res, 404, m.server.unknownNode(id))
           return json(res, 200, earlierSource(rootDir, repo, ref.commit, earlier.graph, id, diff))
         }
@@ -216,7 +199,10 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       }
       if (path === "/api/reindex") {
         if (method !== "POST") return wrongMethod()
-        graph = reindex()
+        const before = fingerprint()
+        const next = reindex()
+        v = stable(before)
+        graph = next
         refreshed = true
         return json(res, 200, graph)
       }

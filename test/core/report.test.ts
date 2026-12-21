@@ -27,7 +27,7 @@ test("'affected' is one common radius: a caller of two changed functions is coun
   expect(r.affected).toEqual(blastRadius(index, ["tax.ts#tax", "total.ts#total"]).summary)
   const apart = blastRadius(index, ["tax.ts#tax"]).summary.functions + blastRadius(index, ["total.ts#total"]).summary.functions
   expect(r.affected!.functions).toBeLessThan(apart)
-  expect(r).toMatchObject({ schemaVersion: 3, base: HEAD, graph: current.generatedAt, layers: null, warnings: [] })
+  expect(r).toMatchObject({ schemaVersion: 4, base: HEAD, graph: current.generatedAt, layers: null, warnings: [] })
 })
 
 test("changed top-level code is a target of 'affected'; a function that only moved is not", () => {

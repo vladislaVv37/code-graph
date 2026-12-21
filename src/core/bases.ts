@@ -102,8 +102,9 @@ export function loadBase(rootDir: string, id: string, context: BaseContext, know
   throw new BaseError("not-found", id)
 }
 
-export function resolveBaseArg(rootDir: string, arg: string, cwd: string): string {
-  if (arg.endsWith(".json")) {
+/** Only the command line supplies a working directory and can opt into loading a graph by path. */
+export function resolveBaseArg(rootDir: string, arg: string, cwd?: string): string {
+  if (cwd !== undefined && arg.endsWith(".json")) {
     const path = resolve(cwd, arg)
     if (statSync(path, { throwIfNoEntry: false })?.isFile()) return baseId({ kind: "file", path: path.replace(/\\/g, "/") })
   }

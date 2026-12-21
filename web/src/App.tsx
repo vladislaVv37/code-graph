@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react"
 import { baseShort } from "../../src/core/changes/titles.js"
 import { buildIndex, type GraphIndex } from "../../src/core/graph/index.js"
-import type { SearchHit } from "../../src/core/model.js"
+import type { ActivityEntry, SearchHit } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
+import { ActivityFeed, AgentButton, AgentSummary } from "./agent/ActivityFeed.js"
+import { argumentOf } from "./agent/model.js"
+import { useActivity } from "./agent/useActivity.js"
 import { fetchBases, fetchComparison, fetchGraph, reindex, saveSnapshot } from "./api.js"
 import { Canvas } from "./canvas/Canvas.js"
 import { rowRequests, type RowTarget } from "./changes/list.js"
@@ -86,10 +89,16 @@ function Screen({ initial }: { initial: GraphIndex }) {
 
   // What a person clicked on the canvas stays where it is in the window: the node is the anchor of its action
   const dispatch = useCallback((action: Action, anchor?: string) => send({ type: "act", action, anchor }), [])
+  const showActivity = useCallback((entry: ActivityEntry, page?: number) => {
+    dispatch({ type: "showActivity", entry, page })
+    send({ type: "reveal", target: { nodes: entry.targets } })
+  }, [dispatch])
+  const feed = useActivity(index.graph.generatedAt, showActivity)
   const onNodeClick = useCallback((node: CanvasNode) => {
     const action = clickAction(index, node, state.hideTests)
+    if (action?.type === "select" && model.slice) action.ids = action.ids.filter(id => model.slice!.ids.includes(id))
     if (action) dispatch(action, node.id)
-  }, [index, state.hideTests, dispatch])
+  }, [index, state.hideTests, dispatch, model.slice])
   const onNodeDoubleClick = useCallback((node: CanvasNode) => {
     if (node.type === "function") return send({ type: "openPanel", id: node.id })
     const action = doubleClickAction(node, state.view)
@@ -106,7 +115,7 @@ function Screen({ initial }: { initial: GraphIndex }) {
     send({ type: "reveal", target })
   }, [index, dispatch])
   const onSelectInPanel = useCallback((id: string) => {
-    dispatch(state.view === "trail" ? { type: "showBeam", targets: [id] } : { type: "select", ids: [id] })
+    dispatch(state.view === "trail" || state.view === "agent" ? { type: "showBeam", targets: [id] } : { type: "select", ids: [id] })
     send({ type: "reveal", target: { node: id } })
   }, [dispatch, state.view])
   const closePanel = useCallback(() => send({ type: "closePanel" }), [])
@@ -250,6 +259,14 @@ function Screen({ initial }: { initial: GraphIndex }) {
               </span>
             </>
           )}
+          {state.activity && (
+            <>
+              <span className="crumb-separator" aria-hidden="true">›</span>
+              <span className="crumb crumb-beam" data-testid="crumb-agent" aria-current="page" title={argumentOf(state.activity)}>
+                {m.agent.title} · {state.activity.tool} {argumentOf(state.activity)}
+              </span>
+            </>
+          )}
           {walk && (
             <>
               <span className="crumb-separator" aria-hidden="true">›</span>
@@ -262,10 +279,10 @@ function Screen({ initial }: { initial: GraphIndex }) {
         </nav>
         {targets.length > 0 && <ViewSwitch targets={targets} entryPoint={subject?.id}
           beam={inCurrentBeam || (state.view === "beam" && !state.selection.length)} trail={!!walk && !walk.path} dispatch={dispatch} />}
-        <ChangesBar changes={changes} saving={saving} onToggle={() => send({ type: "toggleChanges" })}
+        <ChangesBar changes={changes} saving={saving} onToggle={() => { feed.dismiss(); send({ type: "toggleChanges" }) }}
           onPick={id => send({ type: "pickBase", id })} onSnapshot={snapshot} />
         <div className="header-actions">
-          {!walk && <button type="button" className="button" data-testid="btn-collapse-all"
+          {!walk && !model.slice && <button type="button" className="button" data-testid="btn-collapse-all"
             onClick={() => dispatch({ type: "collapseAll", folders: initialFolders(index) })}>
             {m.ui.collapseAll}
           </button>}
@@ -273,6 +290,7 @@ function Screen({ initial }: { initial: GraphIndex }) {
             onClick={() => dispatch({ type: "setHideTests", value: !state.hideTests })}>
             {m.ui.hideTests}
           </button>
+          <AgentButton feed={feed} />
           <button type="button" className="button" data-testid="btn-refresh" disabled={refreshing} onClick={refresh}>
             {m.ui.refresh}
           </button>
@@ -284,7 +302,8 @@ function Screen({ initial }: { initial: GraphIndex }) {
           {m.diagnostics.incomplete(`${m.diagnostics.syntax} · ${syntax.file}:${syntax.line}:${syntax.column}`, false)}
         </p>}
         <div className="strip">
-          {walk ? <TrailStrip walk={walk} destination={destination} back={backToBeam}
+          {model.slice ? <AgentSummary slice={model.slice} feed={feed} />
+            : walk ? <TrailStrip walk={walk} destination={destination} back={backToBeam}
               sureOnly={!state.includeUnsure} onSureOnly={onSureOnly} />
             : model.radius
             ? <Summary label={label} radius={model.radius} sureOnly={!state.includeUnsure} currentBeam={inCurrentBeam}
@@ -320,11 +339,12 @@ function Screen({ initial }: { initial: GraphIndex }) {
         )}
       </section>
       <main className="workspace">
-        {report && !walk && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
+        {feed.open ? <ActivityFeed feed={feed} current={state.activity} />
+          : report && !walk && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
         {walk ? <TrailWorkspace key={JSON.stringify([graph, screen.reveal?.seq, state.includeUnsure, state.hideTests, !!walk.path])}
           walk={walk} index={index} entry={entry} active={screen.visit?.step} closePanel={closePanel}
           onStep={(id, step, line) => send({ type: "openPanel", id, visit: { step, line } })} />
-          : <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : undefined} reveal={screen.reveal}
+          : <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : state.activity?.targets} reveal={screen.reveal}
               onFirstLayout={pictured} onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />}
         {(refreshError !== undefined || screen.notice !== undefined ||
           changes.status === "failed" || saveError !== undefined || basesError !== undefined || empty !== undefined) && (

@@ -27,6 +27,14 @@ export interface Messages {
   unknownCommand(command: string, commands: string[]): string
   suggestions(names: string[]): string
   misplaced(flag: string, command: string): string
+  agent: {
+    title: string; calls: string; follow: string; followHint: string; unread: string
+    empty: string; setup: string; privacy: string; copy: string; copied: string; manual: string
+    error: string; failed: string; another: string; mismatch: string; none: string; returned: string
+    nodes(n: number): string; files(n: number): string; sources(size: string): string
+    missing(n: number): string; hidden(n: number): string; omitted(n: number): string
+    previous: string; next: string; page(current: number, pages: number): string
+  }
   trail: {
     note: string; title: string; radius: string; results: string; steps: string; showPath: string; path: string
     from(name: string): string; pathTo(name: string): string; summary(counts: Trail["counts"]): string

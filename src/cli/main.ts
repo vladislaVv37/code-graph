@@ -21,6 +21,7 @@ import {
 } from "../core/snapshots/store.js"
 import { diskView } from "../core/view/disk.js"
 import { messages as m, type Messages } from "../i18n/index.js"
+import { projectFingerprint } from "../mcp/fingerprint.js"
 import { DEFAULT_PORT, startServer } from "../server/server.js"
 import { formatBlast, formatChanges, formatStats } from "./format.js"
 import { openBrowser } from "./open.js"
@@ -31,7 +32,7 @@ export interface CliIO {
   stderr(text: string): void
   progress?(text: string): void
   cwd: string
-  /** `serve` runs until this signal aborts. */
+  /** `serve` and `mcp` also stop when this signal aborts. */
   signal?: AbortSignal
 }
 
@@ -50,6 +51,8 @@ const OPTIONS = {
   "no-unsure": { type: "boolean" },
   "no-open": { type: "boolean" },
   "no-changes": { type: "boolean" },
+  activity: { type: "boolean" },
+  "clear-activity": { type: "boolean" },
   port: { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
@@ -57,6 +60,7 @@ const OPTIONS = {
 
 const FLAGS: Record<string, readonly string[]> = {
   serve: ["no-open", "no-changes", "port", "ignore"],
+  mcp: ["activity", "clear-activity", "ignore"],
   index: ["out", "json", "ignore"],
   blast: ["json", "no-unsure", "ignore"],
   trail: ["to", "depth", "all", "json", "no-unsure", "ignore"],
@@ -125,7 +129,28 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     io.stderr(m.badArguments(positionals.join(" ")))
     return 1
   }
-  const dir = positionals[0] ?? "."
+  const dir = positionals[0] ?? (command === "mcp" && process.env.CLAUDE_PROJECT_DIR || ".")
+  const root = resolve(io.cwd, dir), ignore = values.ignore ?? []
+  if (command === "mcp") {
+    try {
+      if (values["clear-activity"]) {
+        if (values.activity || values.ignore) {
+          io.stderr(m.badArguments(m.misplaced(values.activity ? "activity" : "ignore", "mcp --clear-activity")))
+          return 1
+        }
+        const { clearActivity } = await import("../mcp/activity.js")
+        clearActivity(root)
+      } else {
+        const { runMcp } = await import("../mcp/server.js")
+        await runMcp({ root, ignore, version: readToolVersion(), signal: io.signal, log: text => io.stderr(text),
+          activity: values.activity || process.env.CODEGRAPH_ACTIVITY === "1" })
+      }
+      return 0
+    } catch (error) {
+      io.stderr(error instanceof Error ? error.message : String(error))
+      return 1
+    }
+  }
 
   let port: number | undefined
   if (command === "serve" && values.port !== undefined) {
@@ -137,16 +162,18 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   }
 
   if (command === "snapshot") return snapshot(dir, values, io)
-  const graph = loadGraph(dir, values.ignore ?? [], io, m, command)
+  const fingerprint = command === "serve" ? projectFingerprint(root, ignore) : undefined
+  let before: string | undefined
+  try { before = fingerprint?.() } catch { /* loadGraph reports unreadable projects */ }
+  const graph = loadGraph(dir, ignore, io, m, command)
   if (typeof graph === "number") return graph
   if (command === "diff") return diff(graph, values, io)
 
   if (command === "serve") {
-    const root = resolve(io.cwd, dir), ignore = values.ignore ?? []
     let server
     try {
       server = await startServer({ rootDir: root, graph, reindex: () => indexProject(root, { ignore }), webDir: WEB_DIR, port,
-        ignore, autoChanges: !values["no-changes"] })
+        ignore, before, autoChanges: !values["no-changes"] })
     } catch (error) {
       io.stderr(m.serverFailed(port ?? DEFAULT_PORT, error instanceof Error ? error.message : String(error)))
       return 1

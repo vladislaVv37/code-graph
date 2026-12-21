@@ -6,6 +6,8 @@ Code Graph is a local tool that builds a function-level call graph of a JavaScri
 
 Start at a route, a script or a function with [`codegraph trail`](#trail). Follow the steps to a database call, a file write, a network request or the response to the client. Use `codegraph diff` to see which functions changed since a commit or a saved snapshot, what they affect and which checks found something new.
 
+An [MCP server](#use-it-from-an-ai-agent) gives a coding agent the same graph. Ask who depends on a function before editing it, then check what changed. With activity logging enabled, open **Agent** in the browser to inspect the nodes each response included.
+
 ![The blast radius of a function, drawn in the browser](docs/images/blast-radius.png)
 
 ## Requirements
@@ -36,7 +38,7 @@ codegraph --help
 
 ## Use
 
-The examples below are run from the repository folder against the small sample project in it, `test/fixtures/shop`. Put the folder of your project in its place. Without a folder, the current folder is used. Without `npm link`, write `node dist/cli/main.js` where the examples say `codegraph`.
+The examples below use the small sample project `test/fixtures/shop` from the repository folder. Put your project folder in its place. Commands default to the current folder, with one exception for [MCP](#use-it-from-an-ai-agent). Without `npm link`, write `node dist/cli/main.js` where the examples say `codegraph`.
 
 `codegraph help`, `codegraph -h` and `codegraph --help` list the commands and flags. `codegraph -v` and `codegraph --version` print the installed version. A flag that does not apply to the chosen command is an error.
 
@@ -210,7 +212,7 @@ By default, changes in the project folder are compared with `HEAD`. On a clean b
 
 `--base` looks for an existing `.json` file relative to the working directory, then a Git revision, then a snapshot name. Use `snapshot:before` to choose a snapshot called `before` even if a branch has that name. Saved graphs must match the tool and TypeScript versions, schema, ignore masks and detectors. The same `--ignore` masks apply to both sides of a Git comparison. The default detectors include `next`.
 
-The graph and change report use schema version 3. To compare with a snapshot or JSON graph from an earlier schema, recreate that base with the current tool or choose a Git revision. Changing `effects` or `trailIgnore` alone does not invalidate a comparison.
+The graph and change report use schema version 4. Each file now records its size in bytes on disk. To compare with a snapshot or JSON graph from an earlier schema, recreate that base with the current tool or choose a Git revision. Changing `effects` or `trailIgnore` alone does not invalidate a comparison.
 
 An abridged example from a project with layer rules follows.
 
@@ -261,6 +263,81 @@ Use `--ignore <glob>` when indexing, serving, querying, comparing or saving a sn
 ```
 codegraph index test/fixtures/shop --ignore "test/**"
 ```
+
+## Use it from an AI agent
+
+Build Code Graph once. The client starts `codegraph mcp [dir] [--ignore <glob>] [--activity]` as a local process over standard input and output. It supports MCP 2026-07-28 and earlier clients that send `initialize`, including 2025-11-25 and 2025-06-18. You can use it with the browser closed.
+
+### Connect a client
+
+In Claude Code, run this command from your project. Replace the example path with the absolute path to the built CLI. With no project argument, the server uses `CLAUDE_PROJECT_DIR` if set, then its working directory.
+
+```sh
+claude mcp add codegraph -- node "/absolute/path/to/code-graph/dist/cli/main.js" mcp
+```
+
+To share a configuration with a Claude Code project, put a `.mcp.json` file like this at the project root. Use a path that works on each machine. If `claude mcp get codegraph` shows `Pending approval`, open Claude Code in that project and review the server command before accepting it.
+
+```json
+{
+  "mcpServers": {
+    "codegraph": {
+      "command": "node",
+      "args": ["/absolute/path/to/code-graph/dist/cli/main.js", "mcp"]
+    }
+  }
+}
+```
+
+For Codex CLI, give the server a distinct name and pass the project folder explicitly. Use a different name if you already have that registration.
+
+```sh
+codex mcp add codegraph-local -- node "/absolute/path/to/code-graph/dist/cli/main.js" mcp "/absolute/path/to/project"
+```
+
+For other stdio clients use `node` as the command. Pass the absolute CLI path, `mcp`, the project folder and any flags as separate arguments. On Windows, forward slashes work in JSON paths such as `C:/work/code-graph/dist/cli/main.js`. Restart the server after rebuilding the tool or changing its launch settings.
+
+### Ask about the graph
+
+Try the sample project with the prompt “Find `priceOf`, show its callers, then trace how `GET /items` reaches it.” All six tools are read-only.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `overview` | `{}` | File, function, link and entry point counts, gaps in analysis, folders and entry points |
+| `find` | `{"query":"total","limit":10}` | Matching nodes, files and entry points. The maximum limit is 50. |
+| `blast_radius` | `{"target":["priceOf","src/cart.js#total"]}` | One combined radius with callers, entry points and tests. A single string works too. |
+| `function` | `{"id":"src/price.js#priceOf","code":true}` | Signature, direct neighbours, external calls and entry points. Source requires `code: true`. |
+| `trail` | `{"from":"GET /items","to":"priceOf"}` | A path between two targets. Omit `to` for steps and effects in static order, with optional `all` and `depth`. |
+| `changes` | `{"base":"session"}` | Changes, affected counts and findings, with new findings first |
+
+Set `include_unsure` to `false` in `blast_radius` or `trail` to follow only sure links. The same [static analysis limits](#what-it-does-not-see) apply to every client.
+
+`changes` follows the [diff](#diff) rules for Git and snapshots. Outside Git with no snapshots it compares against the first graph this process built. Ask explicitly for `session`, a Git revision such as `HEAD~1`, or `snapshot:before`. A revision can also fall back to a snapshot name. When a comparison is unavailable, the tool reports an error and suggests bases. The MCP tools do not load arbitrary graph files.
+
+### Response size and freshness
+
+Each response has one text block of compact JSON. The default budget is 16,000 UTF-8 bytes. For `overview`, `blast_radius`, `trail` and `changes`, set `max_bytes` from 2,000 to 48,000. Pass `nextCursor` back as `cursor` with the same arguments to continue. Counts cover the full result. A page includes at least one item when any remain, even if that item takes it over budget. Start over without the cursor when the project or comparison base changes.
+
+The server returns up to 200 characters per description or signature, five source locations per link and 30 external calls per function. Source comes in whole lines, up to 120 by default. Use `max_lines` to change that count. If `truncated` is true, pass `nextLine` back as `from_line` with `code: true`. A single line too large for the response gives an error. Large lists in `find` and `function` can be shortened to fit.
+
+The first tool call builds the graph. Before each subsequent query the server checks file metadata, including project settings and lockfiles. Changes trigger a full rebuild. The server retries once if files change during indexing. Repeat a call marked `unsettled`. A failed rebuild returns an error. Other calls wait while indexing runs. A cancelled build can finish and supply the next call.
+
+`v` identifies the indexed version. `rebuilt` marks the first response after a build. After edits, check `sameName` for duplicate declarations, `movedFrom` for a move and `reused` for an ID that now names a different node. The server keeps up to 2,000 departed IDs and 2,000 reuse notices. An ambiguous match asks you to choose again. Metadata checks can miss edits that preserve file metadata, dependency changes inside `node_modules` and changes to configuration outside the project. Restart the MCP process if in doubt.
+
+On Windows with Node 24.15, we sampled 20 functions with incoming links per checkout, without installing the projects’ dependencies. These medians cover repeated calls with the graph in memory. The byte columns compare the first `blast_radius` page with the distinct files containing its returned nodes.
+
+| Checkout | Files | `find` | `blast_radius` | `trail` | Reply | Source files |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Etherpad `761a23d` | 662 | 33.3 ms | 30.4 ms | 30.1 ms | 1.6 KB | 152.8 KB |
+| Excalidraw `9743fa5` | 840 | 42.3 ms | 38.9 ms | 37.2 ms | 12.7 KB | 516.4 KB |
+
+The first overview took 6.2 and 11.6 seconds respectively. Three Etherpad and seven Excalidraw responses had more pages. A small file can be shorter than the reply. These measurements describe bytes. They cannot predict which files an agent would read or how many tokens it would use.
+
+### See what the agent received
+
+Activity logging is off by default. Add `--activity` to the MCP server arguments or set `CODEGRAPH_ACTIVITY=1` in its environment. Start `codegraph serve` on the same project with the same ignore masks and data folder. Open **Agent** and select a call to see the recorded nodes, their links in the browser’s graph and the highlighted targets. Each page shows up to 40 nodes. **Follow** switches to the latest call. The browser polls every two seconds while the list is open or Follow is on.
+
+Each call adds one line to `activity/<project>-<path hash>.jsonl` in the [local data folder](#privacy). The log contains queries, target IDs, up to 300 returned node IDs, the index version, timing and size measurements. IDs include paths and names. The log omits response text and source bodies. When it exceeds 1 MiB, the server keeps the last 300 records. Run `codegraph mcp --clear-activity [dir]` to delete the log for one project.
 
 ## The screen
 
@@ -366,7 +443,8 @@ Code Graph uses installed type declarations to identify methods on package objec
 
 ## Privacy
 
-- The server listens on 127.0.0.1 only and refuses a request whose `Host` or `Origin` header names anything but `127.0.0.1` or `localhost`.
+- The browser server listens on 127.0.0.1 only and refuses a request whose `Host` or `Origin` header names anything but `127.0.0.1` or `localhost`.
+- The MCP server uses local pipes. The connected client can send tool results, including source requested with `code: true`, to its model provider. Check that client’s privacy settings. Enable [activity logging](#see-what-the-agent-received) only if you want a local record.
 - The tool makes no network requests, and the page loads nothing from the internet.
 - Indexing leaves the project and its Git index alone. Code Graph uses read-only Git commands and never fetches. It reads earlier function code from Git on demand for the open panel and saves no copy on disk.
 - `index --out` writes the graph to the file you name. A snapshot stores a compressed graph with the project path, file paths, names, line numbers, signatures, first sentences of comments, hashes and links. It omits function bodies. Check these details before sharing either kind of file.
@@ -431,7 +509,7 @@ Developed on Windows 11 with Node 24. GitHub Actions checks every push to `main`
 - `npm run typecheck`: the TypeScript check of the tool and of the web app.
 - `npm test`: the unit tests (Vitest). They need Node 22 (22.12 or newer), 24, or 26 and newer. On Node 20 `npm install` warns about the engine of Vitest: the unit tests do not run there, the build and the tool do.
 - `npm run e2e`: builds the tool and runs the browser tests (Playwright). It downloads nothing: install Playwright's Chromium once with `npx playwright install chromium` (on Linux `npx playwright install --with-deps chromium`, which also installs the system libraries the browser needs).
-- `node scripts/check-package.mjs` packs the tool, installs the archive into a new folder outside the repository, runs `codegraph index`, `trail`, `trail --to`, `diff`, `snapshot` and `serve` from there and removes what it made. The last line is `package check: ok` or names the step that failed. On Windows the server check starts the package's `bin` file with Node, because stopping a `.cmd` shim would leave the server running. `npm install` in that folder takes dependencies from npm's cache, or from the registry if they are not there.
+- `node scripts/check-package.mjs` packs the tool, installs the archive into a new folder outside the repository, runs `codegraph index`, `blast`, `trail`, `trail --to`, `diff`, `snapshot`, `serve` and `mcp` from there and removes what it made. It checks MCP with both generations of the official TypeScript SDK. The last line is `package check: ok` or names the step that failed. On Windows the server check starts the package's `bin` file with Node, because stopping a `.cmd` shim would leave the server running. `npm install` in that folder takes dependencies from npm's cache, or from the registry if they are not there.
 
 ## License
 

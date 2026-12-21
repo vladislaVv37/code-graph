@@ -22,11 +22,15 @@ export function dataDir(env = process.env, platform = process.platform, home = h
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), "codegraph")
 }
 
-export function snapshotDir(rootDir: string): string {
+export function projectKey(rootDir: string): string {
   const path = realpathSync.native(resolve(rootDir)).replace(/\\/g, "/")
   const stem = basename(path).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 40)
   const key = createHash("sha1").update(path).digest("hex").slice(0, 12)
-  return join(dataDir(), "snapshots", stem + "-" + key)
+  return stem + "-" + key
+}
+
+export function snapshotDir(rootDir: string): string {
+  return join(dataDir(), "snapshots", projectKey(rootDir))
 }
 
 export function isSnapshotName(name: string): boolean {

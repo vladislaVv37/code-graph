@@ -36,7 +36,7 @@ const viewReads = (view: ProjectView) => ({
  * has a syntax error or makes the parser throw: such a file is ignored. Never throws. Options the compiler does not
  * know and an `extends` that leads nowhere are not errors here: the options that could be read are kept.
  */
-function readOptions(view: ProjectView): ts.CompilerOptions | null {
+export function readOptions(view: ProjectView): ts.CompilerOptions | null {
   const absRoot = view.root
   const name = ["tsconfig.json", "jsconfig.json"].find((n) => view.fileExists(`${absRoot}/${n}`))
   if (!name) return null

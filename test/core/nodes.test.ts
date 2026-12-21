@@ -177,7 +177,7 @@ test("a half-written file does not break indexing", () => {
 
 test("graph envelope", () => {
   const g = indexProject(tree({ "a.js": "function f() {}\n" }))
-  expect(g).toMatchObject({ schemaVersion: 3, tool: { name: "codegraph", typescript: "5.9.3" }, edges: [], entryPoints: [], unresolved: [] })
+  expect(g).toMatchObject({ schemaVersion: 4, tool: { name: "codegraph", typescript: "5.9.3" }, edges: [], entryPoints: [], unresolved: [] })
   expect(g.root).not.toContain("\\")
   expect(g.files).toEqual([expect.objectContaining({ path: "a.js", lang: "js", lines: 1, isTest: false })])
   expect(g.stats).toMatchObject({ files: 1, skippedFiles: 0, nodes: 2 })

@@ -12,7 +12,7 @@ const tsFiles = (dir: string): string[] =>
     .filter((e) => e.isFile() && /\.tsx?$/.test(e.name))
     .map((e) => join(e.parentPath ?? e.path, e.name))
 
-test("schema version is 3", () => expect(SCHEMA_VERSION).toBe(3))
+test("schema version is 4", () => expect(SCHEMA_VERSION).toBe(4))
 
 test("core/graph, core/changes, model and i18n do not import node or typescript", () => {
   const files = [...tsFiles("src/core/graph"), ...tsFiles("src/core/changes"), "src/core/model.ts", ...tsFiles("src/i18n")]

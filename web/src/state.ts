@@ -3,15 +3,18 @@ import type { NodePairing } from "../../src/core/changes/pair.js"
 import { blastRadius } from "../../src/core/graph/blast.js"
 import { fileView } from "../../src/core/graph/fileView.js"
 import { byCode, displayName, type GraphIndex } from "../../src/core/graph/index.js"
-import type { BlastNode, BlastRadius, ChangeReport, EntryPoint, GraphEdge, GraphNode, NodeKind, SearchHit } from "../../src/core/model.js"
+import type { ActivityEntry, BlastNode, BlastRadius, ChangeReport, EntryPoint, GraphEdge, GraphNode, NodeKind, SearchHit } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
+import { agentSlice, type AgentSlice } from "./agent/model.js"
 import { marksOf, type FileMark, type Marks, type NodeMark } from "./changes/marks.js"
 
 /** How many nodes the tool lays out on the canvas by itself. */
 export const CANVAS_BUDGET = 40
 
 export interface CanvasState {
-  view: "overview" | "beam" | "changes" | "trail"
+  view: "overview" | "beam" | "changes" | "trail" | "agent"
+  activity?: ActivityEntry
+  activityPage?: number
   beamTargets: string[]          // ids of graph nodes; used in the view "beam"
   entryPoint?: string            // preserve which route or command was picked, even for a shared handler
   pathTo?: string[]              // a path from the entry to the selection in the beam
@@ -36,6 +39,7 @@ export type Action =
   | { type: "toggleFile"; path: string } | { type: "toggleFolder"; path: string }
   | { type: "showBeam"; targets: string[]; entryPoint?: string } | { type: "overview" } | { type: "changes" }
   | { type: "showTrail"; targets: string[]; entryPoint?: string; pathTo?: string[] }
+  | { type: "showActivity"; entry: ActivityEntry; page?: number }
   | { type: "setCompact"; value: boolean }
   | { type: "setIncludeUnsure"; value: boolean } | { type: "setHideTests"; value: boolean }
   | { type: "more"; direction: "up" | "down" | "changes" } | { type: "collapseAll"; folders?: string[] }
@@ -51,15 +55,20 @@ export function reduce(state: CanvasState, action: Action): CanvasState {
     case "showBeam":
     case "showTrail":
       return { ...state, view: action.type === "showBeam" ? "beam" : "trail", selection: action.targets,
+        activity: undefined, activityPage: undefined,
         beamTargets: action.type === "showBeam" ? action.targets : [], entryPoint: action.entryPoint,
         pathTo: action.type === "showTrail" ? action.pathTo : undefined,
         compact: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
+    case "showActivity":
     case "changes":
-    case "overview": return { ...state, view: action.type, beamTargets: [], selection: [], entryPoint: undefined,
+    case "overview": return { ...state, view: action.type === "showActivity" ? "agent" : action.type,
+      activity: action.type === "showActivity" ? action.entry : undefined,
+      activityPage: action.type === "showActivity" ? action.page ?? 0 : undefined,
+      beamTargets: [], selection: [], entryPoint: undefined,
       pathTo: undefined, extraUp: 0, extraDown: 0, extraChanges: 0 }
     case "setCompact": return { ...state, compact: action.value, ...(action.value && { extraUp: 0, extraDown: 0 }) }
     case "setIncludeUnsure": return { ...state, includeUnsure: action.value }
-    case "setHideTests": return { ...state, hideTests: action.value }
+    case "setHideTests": return { ...state, hideTests: action.value, ...(state.activity && { activityPage: 0 }) }
     case "more":
       if (action.direction === "changes") return { ...state, extraChanges: state.extraChanges + 1 }
       return action.direction === "up" ? { ...state, extraUp: state.extraUp + 1 } : { ...state, extraDown: state.extraDown + 1 }
@@ -78,7 +87,9 @@ export interface CanvasEdge {
   id: string; source: string; target: string; unsure: boolean; count: number; dim: boolean
   mark?: "alert" | "added"; overlay?: true
 }
-export interface CanvasModel { nodes: CanvasNode[]; edges: CanvasEdge[]; radius: BlastRadius | null; totalNodes: number; compact?: boolean }
+export interface CanvasModel {
+  nodes: CanvasNode[]; edges: CanvasEdge[]; radius: BlastRadius | null; totalNodes: number; compact?: boolean; slice?: AgentSlice
+}
 
 type FileRow = ReturnType<typeof fileView>["files"][number]
 
@@ -607,7 +618,7 @@ export function beamFits(radius: Pick<BlastRadius, "targets">, budget: number = 
   return radius.targets.length <= budget
 }
 
-/** The beam and the changes view have the same frames, selection and shadow. */
+/** The beam, changes and agent views share frames, selection and shadow. */
 function addFrames(index: GraphIndex, shown: Set<string>, lit: Lit, marked: Set<string>, nodes: CanvasNode[], dimmed: Set<string>) {
   const data = dataOf(index)
   const inFile = countByFile(index, lit.beam)
@@ -640,25 +651,31 @@ function addFrames(index: GraphIndex, shown: Set<string>, lit: Lit, marked: Set<
   }
 }
 
+function framedSet(index: GraphIndex, state: CanvasState, shown: Set<string>, slice?: AgentSlice): CanvasModel {
+  const lit = radiusOf(index, state.selection, state.includeUnsure)
+  const nodes: CanvasNode[] = []
+  const dimmed = new Set<string>()
+  addFrames(index, shown, lit, slice?.targets ?? lit.targets, nodes, dimmed)
+  const links = edgeMerger(dimmed)
+  for (const id of shown) {
+    for (const edge of index.outEdges.get(id) ?? []) {
+      if (slice && edge.certainty === "unsure" && slice.entry.args.include_unsure === false) continue
+      if (shown.has(edge.to)) links.add(id, edge.to, 1, edge.certainty === "unsure")
+    }
+  }
+  return { nodes, edges: links.result(), radius: lit.radius, totalNodes: nodes.length, ...(slice && { slice }) }
+}
+
 function buildChanges(index: GraphIndex, state: CanvasState, budget: number, marks: Marks): CanvasModel {
   const order = state.hideTests ? marks.order.filter(id => !index.fileByPath.get(index.nodeById.get(id)!.file)?.isTest) : marks.order
   const limit = budget * (1 + state.extraChanges)
   const shown = new Set(order.slice(0, order.length === limit + 1 ? order.length : limit))
-  const lit = radiusOf(index, state.selection, state.includeUnsure)
-  const nodes: CanvasNode[] = []
-  const dimmed = new Set<string>()
-  addFrames(index, shown, lit, lit.targets, nodes, dimmed)
+  const model = framedSet(index, state, shown)
   const count = order.length - shown.size
-  if (count) nodes.push({ id: "more:changes", type: "more", direction: "changes", count, label: m.ui.moreChanges(count) })
-  const links = edgeMerger(dimmed)
-  for (const id of shown) {
-    for (const edge of index.outEdges.get(id) ?? []) {
-      if (shown.has(edge.to)) links.add(id, edge.to, 1, edge.certainty === "unsure")
-    }
-  }
-  const edges = links.result()
-  for (const edge of edges) if (marks.addedEdges.has(edge.id)) edge.mark = "added"
-  return { nodes, edges, radius: lit.radius, totalNodes: nodes.length }
+  if (count) model.nodes.push({ id: "more:changes", type: "more", direction: "changes", count, label: m.ui.moreChanges(count) })
+  model.totalNodes = model.nodes.length
+  for (const edge of model.edges) if (marks.addedEdges.has(edge.id)) edge.mark = "added"
+  return model
 }
 
 function markNodes(nodes: CanvasNode[], marks: Marks, index: GraphIndex, hideTests: boolean) {
@@ -686,6 +703,10 @@ function markNodes(nodes: CanvasNode[], marks: Marks, index: GraphIndex, hideTes
 export function buildCanvas(index: GraphIndex, state: CanvasState, budget = CANVAS_BUDGET, report?: ChangeReport | null): CanvasModel {
   // Trail lays out an ordered list of visits. It needs neither a file overview nor a blast radius.
   if (state.view === "trail" || (state.view === "changes" && !report?.base)) return { nodes: [], edges: [], radius: null, totalNodes: 0 }
+  if (state.view === "agent" && state.activity) {
+    const slice = agentSlice(index, state.activity, state.activityPage ?? 0, budget, state.hideTests)
+    return framedSet(index, state, new Set(slice.ids), slice)
+  }
   const marks = report ? marksOf(report, index) : undefined
   const model = state.view === "beam" ? buildBeam(index, state, budget)
     : state.view === "changes" ? buildChanges(index, state, budget, marks!) : buildOverview(index, state, budget, marks)

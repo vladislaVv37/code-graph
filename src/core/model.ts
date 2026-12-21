@@ -1,4 +1,22 @@
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
+
+export interface ActivityEntry {
+  id: string
+  at: string
+  tool: string
+  args: Record<string, string | number | boolean | string[]>
+  targets: string[]
+  v: string
+  ids: string[]
+  idsTotal: number
+  files: number
+  bytes: number
+  sourceBytes: number
+  ms: number
+  error?: true
+}
+
+export interface ActivityPage { entries: ActivityEntry[]; v: string; generatedAt: string; reset: boolean; firstId?: string }
 
 export type BaseInfo =
   | { kind: "git"; commit: string; label: string; subject: string; why?: "uncommitted" | "branch-point" | "last-commit" }
@@ -53,6 +71,7 @@ export interface FileInfo {
   path: string                   // path from the root, separator "/"
   lang: "js" | "jsx" | "ts" | "tsx"
   lines: number
+  bytes: number                  // bytes on disk before decoding or normalizing line endings
   hash: string                   // sha1 of the content with CRLF treated as LF in text files
   isTest: boolean
   script?: true                  // the file has no import and no export, ES or CommonJS

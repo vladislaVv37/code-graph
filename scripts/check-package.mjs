@@ -12,12 +12,13 @@
 //             The project copy and CODEGRAPH_HOME each get a new folder.
 // 7 serve     the installed command serves the shop on a free port from 4610 up. Check its page, script,
 //             stylesheet and /api/graph with 10 files. The server must stop within 10 s.
-// 8 clean up  the four folders are removed, each only after checking that it is the folder this script made.
+// 8 mcp       two generations of SDK clients list and call the installed tools. Check the activity switches and EOF.
+// 9 clean up  the four folders are removed, each only after checking that it is the folder this script made.
 // Prints one line per step and a last line `package check: ok` or `package check: FAILED (<step>)`; exit code 0 or 1.
 // The server is stopped and the folders are removed also when a step fails. Nothing is written into the fixture; in the
 // repository only the prepack build writes, into dist/.
 import { spawn, spawnSync } from "node:child_process"
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -251,6 +252,7 @@ async function trail() {
 
 async function diff() {
   const project = makeFolder()
+  state.project = project
   state.env = { ...process.env, CODEGRAPH_HOME: makeFolder() }
   cpSync(SHOP, project, { recursive: true })
   function firstLine(command, ...args) {
@@ -304,9 +306,55 @@ async function serve() {
   return `${url}: the page, ${scripts.length + styles.length} assets, /api/graph with ${SHOP_FILES} files; stopped`
 }
 
+async function mcp() {
+  const { Client } = await import("@modelcontextprotocol/client")
+  const { StdioClientTransport } = await import("@modelcontextprotocol/client/stdio")
+  const { Client: Legacy } = await import("@modelcontextprotocol/sdk/client/index.js")
+  const { StdioClientTransport: LegacyTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js")
+  const [command, args] = serveCommand()
+  const dir = join(state.env.CODEGRAPH_HOME, "activity")
+  const env = { ...state.env, CLAUDE_PROJECT_DIR: state.project, CODEGRAPH_ACTIVITY: "0" }
+  const info = { name: "package-check", version: "1" }
+  const bin = join(state.app, "node_modules", "codegraph", "dist", "cli", "main.js")
+
+  // Make accidental eager loading of the MCP SDK fail on the production installation.
+  const hook = join(state.app, "reject-sdk.mjs")
+  writeFileSync(hook, `import { register } from 'node:module'
+    register('data:text/javascript,' + encodeURIComponent(\`export function resolve(name, ctx, next) {
+      if (name.includes('@modelcontextprotocol/')) throw new Error('MCP loaded by a regular command')
+      return next(name, ctx)
+    }\`))`)
+  for (const query of [["index"], ["blast", "priceOf"]]) {
+    const result = run(process.execPath, ["--import", "./reject-sdk.mjs", bin, ...query, state.project], { cwd: state.app, timeout: 120_000, env })
+    if (result.code !== 0) throw new Error(tail(result.stderr))
+  }
+  for (const modern of [true, false]) {
+    const client = modern ? new Client(info, { versionNegotiation: { mode: { pin: "2026-07-28" } } }) : new Legacy(info)
+    const Pipe = modern ? StdioClientTransport : LegacyTransport
+    const pipe = new Pipe({ command, args: [...args, "mcp", ...(modern ? ["--activity"] : [])], cwd: state.app,
+      env: { ...env, CODEGRAPH_ACTIVITY: modern ? "0" : "1" }, stderr: "pipe" })
+    try {
+      await client.connect(pipe)
+      if ((await client.listTools()).tools.length !== 6) throw new Error("expected six tools")
+      const result = await client.callTool({ name: "find", arguments: { query: "priceOf" } })
+      if (JSON.parse(result.content[0].text).results[0]?.id !== "src/price.js#priceOf") throw new Error("wrong search result")
+    } finally { await client.close() }
+    const files = readdirSync(dir)
+    if (files.length !== 1) throw new Error("expected a single log")
+    const records = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map(s => JSON.parse(s))
+    if (records.length !== (modern ? 1 : 2) || records.at(-1).tool !== "find") throw new Error("missing activity")
+  }
+  const clear = run(shim(), ["mcp", "--clear-activity"], { cwd: state.app, env, timeout: 30_000 })
+  if (clear.code || readdirSync(dir).length) throw new Error("could not clear activity")
+  const eof = run(process.execPath, [bin, "mcp", state.project], { cwd: state.app, env, timeout: 10_000 })
+  if (eof.code !== 0 || eof.stdout || eof.stderr) throw new Error("unexpected output or exit on EOF")
+  return "both SDKs, settings, EOF and lazy loading"
+}
+
 // ---------- the run ----------
 
-const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["trail", trail], ["diff", diff], ["serve", serve]]
+const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["trail", trail], ["diff", diff],
+  ["serve", serve], ["mcp", mcp]]
 let failed
 for (const [at, [name, step]] of steps.entries()) {
   const label = `${at + 1} ${name}:`

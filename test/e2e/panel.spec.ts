@@ -253,8 +253,13 @@ test.describe("a window the overview does not fit", () => {
     await expect(page.getByTestId("crumb-beam")).toBeVisible()
     const overview = page.getByTestId("crumb-overview")
     const modes = page.getByTestId("mode-beam")
-    const box = (await overview.boundingBox())!
-    expect(box.x + box.width).toBeLessThanOrEqual((await modes.boundingBox())!.x)
+    for (const width of [1600, 1520, 1400, 1300, 1100]) {
+      await page.setViewportSize({ width, height: 340 })
+      const box = (await overview.boundingBox())!
+      expect(box.width, String(width)).toBeGreaterThanOrEqual(24)
+      expect(box.x + box.width, String(width)).toBeLessThanOrEqual((await modes.boundingBox())!.x)
+      await expect(page.getByTestId("btn-agent")).toBeInViewport({ ratio: 1 })
+    }
     await overview.click()
     await expect(page.getByTestId("crumb-beam")).toBeHidden()
   })

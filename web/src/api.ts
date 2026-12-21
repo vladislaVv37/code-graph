@@ -1,5 +1,5 @@
 // What the page asks its own server (src/server/server.ts).
-import type { BasesAnswer, ChangeReport, Graph, NodeSource } from "../../src/core/model.js"
+import type { ActivityPage, BasesAnswer, ChangeReport, Graph, NodeSource } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
 
 /** A response that is not 2xx becomes an Error with the server's `error` text. */
@@ -20,6 +20,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function fetchGraph(): Promise<Graph> {
   return request<Graph>("/api/graph")
+}
+
+export function fetchActivity(after: string | undefined, signal: AbortSignal): Promise<ActivityPage> {
+  return request(after ? "/api/activity?after=" + encodeURIComponent(after) : "/api/activity", { priority: "low", signal })
 }
 
 export function fetchSource(nodeId: string): Promise<NodeSource> {

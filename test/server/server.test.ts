@@ -21,7 +21,7 @@ test("graph, source and static files", async () => {
   const s = await start("test/fixtures/shop")
   expect(s.url).toBe(`http://127.0.0.1:${s.port}`)
   const g = await (await fetch(s.url + "/api/graph")).json()
-  expect(g).toMatchObject({ schemaVersion: 3 })
+  expect(g).toMatchObject({ schemaVersion: 4 })
   expect(g.files).toHaveLength(10)
   const res = await fetch(s.url + "/api/source?id=" + encodeURIComponent("src/price.js#priceOf"))
   expect(res.headers.get("access-control-allow-origin")).toBeNull()

@@ -89,10 +89,10 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
     tool: { name: "codegraph", version: readToolVersion(), typescript: ts.version },
     generatedAt: new Date().toISOString(),
     root: resolve(rootDir).replace(/\\/g, "/"),
-    files: files.map(({ path, lang, lines, hash, isTest }) => {
+    files: files.map(({ path, lang, lines, bytes, hash, isTest }) => {
       const sf = bundle.sourceFile(path)
       const script = !ts.isExternalModule(sf) && !usesCommonJs(sf)
-      return { path, lang, lines, hash, isTest, ...(script ? { script: true as const } : {}) }
+      return { path, lang, lines, bytes, hash, isTest, ...(script ? { script: true as const } : {}) }
     }),
     nodes,
     edges,

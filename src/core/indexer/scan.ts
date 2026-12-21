@@ -13,6 +13,7 @@ export interface ScannedFile {
   text: string
   hash: string // sha1 of the file with CRLF treated as LF
   lines: number
+  bytes: number
   isTest: boolean
 }
 
@@ -35,18 +36,18 @@ const countLines = (text: string) => {
   return text !== "" && !text.endsWith("\n") ? n + 1 : n
 }
 
-export function scanProject(
+/** The indexer and the metadata check must walk the same tree, including ignore masks and browser profiles. */
+export function walkSources(
   view: ProjectView,
-  config: ProjectConfig,
-  extraIgnore: string[] = [],
-): { files: ScannedFile[]; skipped: SkippedFile[]; unmatchedIgnore?: string[]; profileFolders?: string[] } {
+  ignore: string[],
+  gitRules: string,
+  visit: (path: string, lang: ScannedFile["lang"] | undefined) => void,
+  other?: (path: string, name: string) => void,
+): { unmatchedIgnore?: string[]; profileFolders?: string[] } {
   const absRoot = view.root
   if (!view.dirExists(absRoot)) throw new Error(`Directory not found: ${absRoot}`)
-  const gitignore = ignoreFactory()
-  // no .gitignore in the root: nothing is ignored by it
-  const ignoreFile = view.readFile(`${absRoot}/.gitignore`)
-  if (ignoreFile !== undefined) gitignore.add(ignoreFile.toString("utf8"))
-  const masks = [...new Set([...config.ignore, ...extraIgnore].map(normalMask))].map(mask => ({
+  const gitignore = ignoreFactory().add(gitRules)
+  const masks = [...new Set(ignore.map(normalMask))].map(mask => ({
     mask, matches: picomatch(mask, { dot: true }), matched: false,
   }))
   const isIgnoredByMask = (path: string) => {
@@ -57,11 +58,7 @@ export function scanProject(
     }
     return ignore
   }
-  const isTest = picomatch(config.testFiles ?? DEFAULT_TEST_FILES, { dot: true })
   const profileFolders: string[] = []
-
-  const files: ScannedFile[] = []
-  const skipped: SkippedFile[] = []
 
   const walk = (rel: string) => {
     const entries = view.readDir(rel === "" ? absRoot : `${absRoot}/${rel}`)
@@ -87,45 +84,38 @@ export function scanProject(
       if (e.kind !== "file") continue
       const lang = langOf(e.name)
       const isUnsupported = /\.(?:astro|vue|svelte)$/i.test(e.name)
-      if (!lang && !isUnsupported) continue
-      if (lang && isDeclaration(e.name)) continue
+      if ((!lang && !isUnsupported) || isDeclaration(e.name)) {
+        other?.(path, e.name)
+        continue
+      }
       if (gitignore.ignores(path)) continue
       if (isIgnoredByMask(path)) continue
-      if (!lang || isUnsupported) {
-        skipped.push({ path, reason: "unsupported" })
-        continue
-      }
-      if (e.name.endsWith(".min.js")) {
-        skipped.push({ path, reason: "minified" })
-        continue
-      }
-      const abs = `${absRoot}/${path}`
-      const size = view.fileSize(abs)
-      if (size !== undefined && size > MAX_BYTES) {
-        skipped.push({ path, reason: "too-large" })
-        continue
-      }
-      const bytes = size === undefined ? undefined : view.readFile(abs)
-      if (bytes === undefined) {
-        skipped.push({ path, reason: "unreadable" })
-        continue
-      }
-      const text = bytes.toString("utf8")
-      files.push({
-        path,
-        abs,
-        lang,
-        text,
-        hash: fileHash(bytes),
-        lines: countLines(text),
-        isTest: isTest(path),
-      })
+      visit(path, lang)
     }
   }
   walk("")
+  const unmatchedIgnore = masks.filter(rule => !rule.matched).map(rule => rule.mask).sort(byCode)
+  return { ...(unmatchedIgnore.length && { unmatchedIgnore }),
+    ...(profileFolders.length && { profileFolders: profileFolders.sort(byCode) }) }
+}
+
+export function scanProject(view: ProjectView, config: ProjectConfig, extraIgnore: string[] = []) {
+  const gitRules = view.readFile(`${view.root}/.gitignore`)?.toString("utf8") ?? ""
+  const isTest = picomatch(config.testFiles ?? DEFAULT_TEST_FILES, { dot: true })
+  const files: ScannedFile[] = []
+  const skipped: SkippedFile[] = []
+  const notes = walkSources(view, [...config.ignore, ...extraIgnore], gitRules, (path, lang) => {
+    if (!lang) return skipped.push({ path, reason: "unsupported" })
+    if (path.endsWith(".min.js")) return skipped.push({ path, reason: "minified" })
+    const abs = `${view.root}/${path}`
+    const size = view.fileSize(abs)
+    if (size !== undefined && size > MAX_BYTES) return skipped.push({ path, reason: "too-large" })
+    const bytes = size === undefined ? undefined : view.readFile(abs)
+    if (bytes === undefined) return skipped.push({ path, reason: "unreadable" })
+    const text = bytes.toString("utf8")
+    files.push({ path, abs, lang, text, bytes: bytes.length, hash: fileHash(bytes), lines: countLines(text), isTest: isTest(path) })
+  })
   files.sort((a, b) => byCode(a.path, b.path))
   skipped.sort((a, b) => byCode(a.path, b.path))
-  const unmatchedIgnore = masks.filter(rule => !rule.matched).map(rule => rule.mask).sort(byCode)
-  return { files, skipped, ...(unmatchedIgnore.length && { unmatchedIgnore }),
-    ...(profileFolders.length && { profileFolders: profileFolders.sort(byCode) }) }
+  return { files, skipped, ...notes }
 }
