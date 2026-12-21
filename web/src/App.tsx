@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react"
+import { baseShort } from "../../src/core/changes/titles.js"
 import { buildIndex, type GraphIndex } from "../../src/core/graph/index.js"
 import type { SearchHit } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
-import { fetchGraph, reindex } from "./api.js"
+import { fetchBases, fetchComparison, fetchGraph, reindex, saveSnapshot } from "./api.js"
 import { Canvas } from "./canvas/Canvas.js"
+import { rowRequests, type RowTarget } from "./changes/list.js"
+import { summaryLines } from "./changes/summary.js"
+import { ChangeList } from "./panels/ChangeList.js"
+import { ChangesBar } from "./panels/ChangesBar.js"
 import { CodePanel } from "./panels/CodePanel.js"
 import { Health } from "./panels/Health.js"
+import { RemovedPanel } from "./panels/RemovedPanel.js"
 import { SearchBox } from "./panels/SearchBox.js"
 import { Summary } from "./panels/Summary.js"
+import { comparisonDue, noChanges, reduceScreen, shownReport, type Request, type RevealTarget, type ScreenState } from "./screen.js"
 import {
-  buildCanvas, clickAction, doubleClickAction, entryNodes, fileStandIn, hitActions, initialFolders, initialState, keepExisting,
-  reduce, selectionLabel, standIn, type Action, type CanvasNode, type CanvasState,
+  buildCanvas, clickAction, doubleClickAction, entryNodes, hitActions, initialFolders, initialState, selectionLabel,
+  type Action, type CanvasNode,
 } from "./state.js"
 
+type MoreNode = Extract<CanvasNode, { type: "more" }> & { direction: "up" | "down" | "changes" }
 type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; index: GraphIndex }
 
 /** Loads the graph from the server and shows the screen once it is there. */
@@ -37,78 +45,31 @@ export function App() {
   )
 }
 
-/** What the canvas is asked to bring into sight: a graph node, several graph nodes (an entry point) or a file. */
-type RevealTarget = { node: string } | { nodes: string[] } | { file: string }
-
-interface ScreenState {
-  index: GraphIndex                      // the graph on the screen; a refresh puts a new one here
-  canvas: CanvasState
-  anchor: string | undefined             // the canvas node the last action came from, if it came from one (CanvasProps.anchor)
-  panel: string | undefined              // the graph node whose code panel is open
-  // The latest request to bring something into sight: the canvas nodes that stand for its target on the canvas as it
-  // was when the request was made, none when nothing stood for it there. `seq` grows with every request.
-  reveal: { ids: string[]; seq: number } | undefined
-}
-
-type Request =
-  | { type: "act"; action: Action; anchor?: string }   // an action and the id of the canvas node clicked to make it
-  | { type: "reindexed"; index: GraphIndex }
-  | { type: "openPanel"; id: string }
-  | { type: "closePanel" }
-  | { type: "escape" }
-  | { type: "reveal"; target: RevealTarget }
-
-/**
- * A request to bring a target into sight, resolved once, against the canvas the screen has now: a request that the
- * canvas cannot show is dropped for good, so that no later model (another view, the tests shown again) can turn it into
- * a move after an unrelated layout.
- */
-function revealed(screen: ScreenState, target: RevealTarget): ScreenState {
-  const model = buildCanvas(screen.index, screen.canvas)
-  const found = "file" in target ? [fileStandIn(model, target.file)]
-    : ("node" in target ? [target.node] : target.nodes).map((id) => standIn(screen.index, model, id))
-  const ids = [...new Set(found.filter((id) => id !== undefined))]
-  return { ...screen, reveal: { ids, seq: (screen.reveal?.seq ?? 0) + 1 } }
-}
-
-function act(screen: ScreenState, action: Action, anchor: string | undefined): ScreenState {
-  const canvas = reduce(screen.canvas, action)
-  return canvas === screen.canvas && anchor === screen.anchor ? screen : { ...screen, canvas, anchor }
-}
-
-function reduceScreen(screen: ScreenState, request: Request): ScreenState {
-  switch (request.type) {
-    case "act": return act(screen, request.action, request.anchor)
-    // not an action on a canvas node: no anchor, so a new layout is fitted; a panel whose node is gone closes
-    case "reindexed": {
-      const { index } = request
-      const panel = screen.panel !== undefined && index.nodeById.has(screen.panel) ? screen.panel : undefined
-      return { ...screen, index, canvas: keepExisting(screen.canvas, index), anchor: undefined, panel }
-    }
-    case "openPanel": return revealed({ ...screen, panel: request.id }, { node: request.id })
-    case "closePanel": return screen.panel === undefined ? screen : { ...screen, panel: undefined }
-    // Esc closes an open panel first; the next one clears the selection
-    case "escape": return screen.panel !== undefined ? { ...screen, panel: undefined } : act(screen, { type: "clear" }, undefined)
-    case "reveal": return revealed(screen, request.target)
-  }
-}
-
 /** Typing in a field takes Esc for itself. */
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
 
+const detail = (error: unknown) => error instanceof Error ? error.message : String(error)
+
 /** The screen: the header, the summary strip, the canvas and the code panel. */
 function Screen({ initial }: { initial: GraphIndex }) {
-  const [screen, send] = useReducer(reduceScreen, initial, (ix): ScreenState => ({
+  const [screen, send] = useReducer<ScreenState, GraphIndex, [Request]>(reduceScreen, initial, (ix) => ({
     index: ix, canvas: { ...initialState, expandedFolders: initialFolders(ix) }, anchor: undefined, panel: undefined, reveal: undefined,
+    notice: undefined, removed: undefined, changes: noChanges,
   }))
-  const { index, canvas: state } = screen
-  const model = useMemo(() => buildCanvas(index, state), [index, state])
+  const { index, canvas: state, changes } = screen
+  const report = shownReport(screen)
+  const inGit = changes.options.some(option => option.info.kind === "git")
+  const lines = useMemo(() => report ? summaryLines(report, inGit, m) : [], [report, inGit])
+  const model = useMemo(() => buildCanvas(index, state, undefined, report), [index, state, report])
   const label = useMemo(() => selectionLabel(index, state.selection, state.hideTests), [index, state.selection, state.hideTests])
   const beamLabel = useMemo(
     () => (state.view === "beam" ? selectionLabel(index, state.beamTargets, state.hideTests) : ""),
     [index, state.view, state.beamTargets, state.hideTests])
   const searchField = useRef<HTMLInputElement>(null)
+  // Buttons in the corner keep the next page within reach in a layout wider than the window.
+  const moreNodes = useMemo(
+    () => model.nodes.filter((n): n is MoreNode => n.type === "more" && n.direction !== "file"), [model])
 
   // What a person clicked on the canvas stays where it is in the window: the node is the anchor of its action
   const dispatch = useCallback((action: Action, anchor?: string) => send({ type: "act", action, anchor }), [])
@@ -137,6 +98,14 @@ function Screen({ initial }: { initial: GraphIndex }) {
   }, [dispatch])
   const closePanel = useCallback(() => send({ type: "closePanel" }), [])
 
+  // Each click needs the picture on the screen. The list itself can stay the same across canvas updates.
+  const picture = useRef({ screen, model })
+  useLayoutEffect(() => { picture.current = { screen, model } }, [screen, model])
+  const onRow = useCallback((target: RowTarget) => {
+    const { screen, model } = picture.current
+    for (const request of rowRequests(screen, model, target)) send(request)
+  }, [])
+
   // A new indexing on the server: while it runs the buttons are disabled; a failure leaves the old graph on the screen
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | undefined>(undefined)
@@ -148,9 +117,64 @@ function Screen({ initial }: { initial: GraphIndex }) {
     setRefreshError(undefined)
     reindex()
       .then((graph) => send({ type: "reindexed", index: buildIndex(graph) }),
-        (error: unknown) => setRefreshError(error instanceof Error ? error.message : String(error)))
+        (error: unknown) => setRefreshError(detail(error)))
       .finally(() => { running.current = false; setRefreshing(false) })
   }, [])
+
+  const pictured = useCallback(() => send({ type: "pictured" }), [])
+  const [saved, setSaved] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
+  const snapshot = () => {
+    if (saving) return
+    setSaving(true)
+    setSaveError(undefined)
+    saveSnapshot().then(({ name, id }) => {
+      send({ type: "notify", text: m.ui.snapshotSaved(name) })
+      setSaved(id)
+    }, (error: unknown) => setSaveError(detail(error))).finally(() => setSaving(false))
+  }
+
+  // Let the browser load the picture before a comparison can occupy the server. A failed list still leaves
+  // the button available for a manual comparison.
+  const graph = index.graph.generatedAt
+  const [listed, setListed] = useState<string>()
+  const [basesError, setBasesError] = useState<string>()
+  useEffect(() => {
+    if (!changes.pictured) return
+    let live = true
+    setBasesError(undefined)
+    fetchBases().then(
+      answer => { if (live) send({ type: "bases", answer }) },
+      (error: unknown) => { if (live) setBasesError(detail(error)) },
+    ).finally(() => { if (live) setListed(graph) })
+    return () => { live = false }
+  }, [changes.pictured, graph, saved])
+
+  const due = comparisonDue(screen) !== null
+  const empty = state.view !== "changes" || model.totalNodes > 0 ? undefined
+    : due || changes.status === "loading" ? m.ui.comparing
+    : !report?.base ? undefined
+    : state.hideTests && report.nodes.some(n => n.status !== "moved" && n.status !== "removed") ? m.ui.changesHidden
+    : m.ui.noChangesSince(baseShort(report.base, m))
+  useEffect(() => {
+    if (due && listed === graph) send({ type: "comparing" })
+  }, [due, listed, graph])
+  // Only a request for the current graph and picker value may succeed or fail, even if the picker changes
+  // back to its original value before the first request finishes.
+  useEffect(() => {
+    if (changes.status !== "loading") return
+    let live = true
+    fetchComparison(graph, changes.pinned).then(
+      ({ report, updated }) => {
+        if (!live) return
+        if (updated) send({ type: "reindexed", index: buildIndex(updated) })
+        send({ type: "compared", report })
+      },
+      (error: unknown) => { if (live) send({ type: "compareFailed", graph, error: detail(error) }) },
+    )
+    return () => { live = false }
+  }, [changes.status, changes.pinned, graph])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -174,21 +198,35 @@ function Screen({ initial }: { initial: GraphIndex }) {
       <header className="header">
         <SearchBox index={index} hideTests={state.hideTests} inputRef={searchField} onPick={onPick} />
         <nav className="crumbs">
-          {state.view === "beam" ? (
+          {state.view === "overview" ? (
+            <span className="crumb" data-testid="crumb-overview" aria-current="page">{m.ui.overview}</span>
+          ) : (
+            <button type="button" className="crumb" data-testid="crumb-overview" onClick={() => dispatch({ type: "overview" })}>
+              {m.ui.overview}
+            </button>
+          )}
+          {report?.base && (
             <>
-              <button type="button" className="crumb" data-testid="crumb-overview" onClick={() => dispatch({ type: "overview" })}>
-                {m.ui.overview}
-              </button>
+              <span className="crumb-separator" aria-hidden="true">›</span>
+              {state.view === "changes"
+                ? <span className="crumb" data-testid="crumb-changes" aria-current="page">{m.ui.changes}</span>
+                : <button type="button" className="crumb" data-testid="crumb-changes" onClick={() => dispatch({ type: "changes" })}>
+                    {m.ui.changes}
+                  </button>}
+            </>
+          )}
+          {state.view === "beam" && (
+            <>
               <span className="crumb-separator" aria-hidden="true">›</span>
               <span className="crumb crumb-beam" data-testid="crumb-beam" aria-current="page" title={m.ui.beamOf(beamLabel)}>
                 {m.ui.beamOf(beamLabel)}
               </span>
             </>
-          ) : (
-            <span className="crumb" data-testid="crumb-overview" aria-current="page">{m.ui.overview}</span>
           )}
         </nav>
         <span className="node-count" data-testid="node-count">{m.ui.nodesOnCanvas(model.totalNodes)}</span>
+        <ChangesBar changes={changes} saving={saving} onToggle={() => send({ type: "toggleChanges" })}
+          onPick={id => send({ type: "pickBase", id })} onSnapshot={snapshot} />
         <div className="header-actions">
           <button type="button" className="button" data-testid="btn-collapse-all"
             onClick={() => dispatch({ type: "collapseAll", folders: initialFolders(index) })}>
@@ -209,15 +247,47 @@ function Screen({ initial }: { initial: GraphIndex }) {
           ? <Summary label={label} radius={model.radius} sureOnly={!state.includeUnsure}
               onSureOnly={(on) => dispatch({ type: "setIncludeUnsure", value: !on })}
               onBeam={() => dispatch({ type: "showBeam", targets: state.selection })} />
-          : <p className="hint">{m.ui.hint}</p>}
+          : report ? (
+            <div className="summary" data-testid="change-summary">
+              <div className="summary-lines">
+                {lines.map(line => <p key={line} className="summary-line" title={line}>{line}</p>)}
+              </div>
+            </div>
+          ) : <p className="hint">{m.ui.hint}</p>}
       </section>
       <main className="workspace">
+        {report && <ChangeList report={report} index={index} inGit={inGit} onRow={onRow} />}
         <Canvas model={model} anchor={screen.anchor} focus={state.view === "beam" ? state.beamTargets : undefined} reveal={screen.reveal}
-          onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />
-        {refreshError !== undefined && <p className="notice workspace-alert" role="alert">{m.ui.refreshFailed(refreshError)}</p>}
+          onFirstLayout={pictured} onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick} onPaneClick={onPaneClick} />
+        {/* the lines over the canvas, one under another, and under them the "more" buttons of a beam; no box over the
+            canvas when there is none. A button has no anchor: the node it stands for may be outside the window */}
+        {(refreshError !== undefined || screen.notice !== undefined || moreNodes.length > 0 ||
+          changes.status === "failed" || saveError !== undefined || basesError !== undefined || empty !== undefined) && (
+          <div className="workspace-alerts">
+            {refreshError !== undefined && <p className="notice workspace-alert" role="alert">{m.ui.refreshFailed(refreshError)}</p>}
+            {basesError !== undefined && <p className="notice workspace-alert" role="alert">{m.ui.basesFailed(basesError)}</p>}
+            {saveError !== undefined && <p className="notice workspace-alert" role="alert">{m.ui.snapshotFailed(saveError)}</p>}
+            {changes.status === "failed" && <p className="notice workspace-alert" role="alert">{m.ui.compareFailed(changes.error!)}</p>}
+            {screen.notice !== undefined && <p className="notice workspace-alert" role="status" data-testid="notice">{screen.notice}</p>}
+            {empty !== undefined && <p className="notice workspace-alert" role="status" data-testid="changes-empty">{empty}</p>}
+            {moreNodes.length > 0 && (
+              <div className="more-buttons" role="group" aria-label={state.view === "changes" ? m.ui.moreChangesButton : m.ui.moreButtons}>
+                {moreNodes.map((node) => (
+                  <button key={node.id} type="button" className="button more-button" data-testid={`more-${node.direction}-button`}
+                    onClick={() => dispatch({ type: "more", direction: node.direction })}>
+                    {node.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {screen.removed !== undefined && report?.nodes.some(n => n.status === "removed" && n.id === screen.removed) && (
+          <RemovedPanel report={report} index={index} id={screen.removed} inGit={inGit} onClose={closePanel} onSelect={onSelectInPanel} />
+        )}
         {screen.panel !== undefined && (
           <CodePanel index={index} id={screen.panel} refreshing={refreshing} onRefresh={refresh} onClose={closePanel}
-            onSelect={onSelectInPanel} />
+            onSelect={onSelectInPanel} changes={report ? { report, inGit } : undefined} />
         )}
       </main>
     </div>

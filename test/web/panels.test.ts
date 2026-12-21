@@ -1,11 +1,17 @@
-import { createElement } from "react"
+import { createElement, type ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, expect, test, vi } from "vitest"
+import { lineDiff } from "../../src/core/changes/lineDiff.js"
 import { buildIndex } from "../../src/core/graph/index.js"
 import { indexProject } from "../../src/core/indexer/indexProject.js"
 import type { NodeSource } from "../../src/core/model.js"
+import { messages as m } from "../../src/i18n/index.js"
+import { whatChanged } from "../../web/src/changes/whatChanged.js"
 import { CodeView, type CodeAnswer } from "../../web/src/panels/CodePanel.js"
 import { Health, HealthList } from "../../web/src/panels/Health.js"
+import { RemovedView, type RemovedCode } from "../../web/src/panels/RemovedPanel.js"
+import { WhatChangedView, type LinesAnswer } from "../../web/src/panels/WhatChanged.js"
+import { changedFixture } from "./helpers.js"
 
 const shop = buildIndex(indexProject("test/fixtures/shop"))
 const PRICE = "src/price.js#priceOf"
@@ -97,4 +103,62 @@ test("the health badge has a check mark at zero, the number of warnings otherwis
   expect(badge(some)).toContain('aria-expanded="false"')
   const list = text(renderToStaticMarkup(createElement(HealthList, { stats: some })))
   expect(list).toBe("Unresolved imports1a.js: ./xReferences to non-nodes2Skipped files1Dynamic calls5Unresolved method calls8")
+})
+
+const { index, report } = changedFixture()
+const words = (node: ReactNode) => renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
+const view = (id: string, lines: LinesAnswer, inGit = false) =>
+  createElement(WhatChangedView, { what: whatChanged(report, index, id)!, inGit, lines, onSelect() {} })
+
+test("without the earlier code 'What changed' names the reason and shows what the graph knows", () => {
+  const shown = words(view("svc.js#listUsers", { status: "none", reason: "snapshot" }))
+  expect(shown).toContain("Line-by-line comparison needs a git commit. This base is a snapshot: it keeps the graph, not the code.")
+  expect(shown).toContain("Signature before listUsers(page) Signature now listUsers(page, size)")
+  expect(shown).toContain("was lines 40–51 (12 lines), now lines 40–54 (15 lines)")
+  expect(shown).toContain("Calls added (1) findPaged")
+  expect(shown).toMatch(/Calls removed \(2\) findAll .*byName/)
+  expect(shown).not.toContain("Description before")                       // the description is the same
+  const body = words(view("db.js#findAll", { status: "none", reason: "session" }))
+  expect(body).toContain("This base is the start of the session")
+  expect(body).toContain("The body changed. The signature, the description and the calls are the same.")
+  expect(body).not.toContain("was lines")
+})
+
+test("with the earlier code 'What changed' shows the lines with their numbers and signs", () => {
+  const rows = lineDiff("function f() {\n  return 1\n}", "function f() {\n  return 2\n}")!
+  const html = renderToStaticMarkup(view("svc.js#listUsers", { status: "ready", rows, beforeStart: 40, afterStart: 40 }))
+  expect(html.match(/data-kind="[a-z]+"/g)).toEqual(['data-kind="same"', 'data-kind="removed"', 'data-kind="added"', 'data-kind="same"'])
+  expect(words(view("svc.js#listUsers", { status: "ready", rows, beforeStart: 40, afterStart: 40 }))).toMatch(/41 − return 1 .*41 \+ return 2/)
+})
+
+test("a removed function shows where it stood, its signature and who called it; its code only with a commit", () => {
+  const removed = (code: RemovedCode) => words(createElement(RemovedView, { report, index, id: "svc.js#legacyList", code, onClose() {}, onSelect() {} }))
+  const shown = removed({ status: "none", text: m.ui.removedNoCode })
+  expect(shown).toContain("legacyList")
+  expect(shown).toContain("was in svc.js, lines 60–62")
+  expect(shown).toContain("Called by (1) show")
+  expect(shown).toContain("The code of a removed function is shown only when you compare with a git commit.")
+  const source: NodeSource = { id: "svc.js#legacyList", file: "svc.js", startLine: 60, endLine: 62, code: "export function legacyList() {\n  return findAll()\n}", stale: false }
+  expect(removed({ status: "ready", source })).toMatch(/return findAll ?\(\)/)   // the highlighter wraps a called name in a tag of its own
+})
+
+test("a changed function gets the two tabs only while the changes are shown", () => {
+  const props = { index, id: "svc.js#listUsers", answer: { status: "loading" } as CodeAnswer, refreshing: false, onRefresh() {}, onClose() {}, onSelect() {} }
+  expect(renderToStaticMarkup(createElement(CodeView, props))).not.toContain("tab-changes")
+  expect(renderToStaticMarkup(createElement(CodeView, { ...props, changes: { report, inGit: true } }))).toContain('data-testid="tab-changes"')
+  expect(renderToStaticMarkup(createElement(CodeView, { ...props, id: "svc.js#findPaged", changes: { report, inGit: true } }))).not.toContain("tab-changes")
+})
+
+test("the code comparison starts on What changed and prints source text literally", () => {
+  const html = renderToStaticMarkup(createElement(CodeView, {
+    index, id: "svc.js#listUsers", answer: { status: "loading" }, refreshing: false, changes: { report, inGit: true },
+    onRefresh() {}, onClose() {}, onSelect() {},
+  }))
+  expect(html).toMatch(/data-testid="tab-changes"[^>]*aria-selected="true"/)
+  expect(html).toMatch(/data-testid="tab-code"[^>]*aria-selected="false"/)
+  const rows = lineDiff("const tag = '<a>'", "const tag = '<b>'")!
+  const diff = renderToStaticMarkup(view("db.js#findAll", { status: "ready", rows, beforeStart: 4, afterStart: 15 }))
+  expect(diff).toContain("&lt;a&gt;")
+  expect(diff).toContain("&lt;b&gt;")
+  expect(diff).not.toContain("<b>")
 })

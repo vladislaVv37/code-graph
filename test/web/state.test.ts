@@ -1,12 +1,15 @@
 import { expect, test } from "vitest"
-import { buildIndex } from "../../src/core/graph/index.js"
+import { pairNodes } from "../../src/core/changes/pair.js"
+import { buildIndex, type GraphIndex } from "../../src/core/graph/index.js"
 import { search } from "../../src/core/graph/search.js"
 import { indexProject } from "../../src/core/indexer/indexProject.js"
+import type { Graph } from "../../src/core/model.js"
 import {
-  beamFits, buildCanvas, clickAction, doubleClickAction, FIRST_VIEW_NODES, fileStandIn, folderNodeId, hitActions, initialFolders,
-  initialState, keepExisting, nodesInFolder, reduce, selectionLabel, standIn, type CanvasModel,
+  beamFits, buildCanvas, carryOver, clickAction, doubleClickAction, FIRST_VIEW_NODES, fileStandIn, folderNodeId, hitActions, initialFolders,
+  initialState, nodesInFolder, reduce, selectionLabel, standIn, type CanvasModel, type CanvasState,
 } from "../../web/src/state.js"
-import { makeGraph, type GraphSpec } from "../core/helpers/graph.js"
+import { makeGraph, makeReport, type GraphSpec } from "../core/helpers/graph.js"
+import { g, handlers, index, link, report, swap } from "./helpers.js"
 
 const shop = buildIndex(indexProject("test/fixtures/shop"))
 const byId = (m: CanvasModel, id: string) => m.nodes.find((n) => n.id === id) as any
@@ -368,7 +371,7 @@ test("selection inside the beam dims by the selection's own radius", () => {
   expect(byId(m, "bin/report.js#<module>").dim).toBe(false)
 })
 
-test("beam over budget is cut by distance and grows one layer at a time", () => {
+test("beam over budget is cut by distance; a click above draws the next 40 nodes above", () => {
   // the chain c.js#n0 → n1 → … → n399, the target is n200
   const chain = buildIndex(makeGraph({ nodes: chainNodes, edges: chainEdges }))
   let s = reduce(initialState, { type: "showBeam", targets: ["c.js#n200"] })
@@ -379,8 +382,44 @@ test("beam over budget is cut by distance and grows one layer at a time", () => 
   expect(Math.abs(up - down)).toBeLessThanOrEqual(1)
   s = reduce(s, { type: "more", direction: "up" })
   m = buildCanvas(chain, s)
-  expect(byId(m, "more:up").count).toBe(up - 1)
+  expect(byId(m, "more:up").count).toBe(up - 40)
   expect(byId(m, "more:down").count).toBe(down)
+  expect(m.nodes.filter((n) => n.type === "function")).toHaveLength(80)
+})
+
+// one target, 100 direct callers, 100 callers of the first caller
+const wide = makeGraph({
+  nodes: ["t.js#t", ...range(100).map((i) => `c.js#n${i}`), ...range(100).map((i) => `d.js#m${i}`)],
+  edges: [...range(100).map((i): [string, string] => [`c.js#n${i}`, "t.js#t"]), ...range(100).map((i): [string, string] => [`d.js#m${i}`, "c.js#n0"])],
+})
+
+test("a click on 'more above' draws the next 40 nodes, the nearest first, and keeps the count of the rest", () => {
+  const index = buildIndex(wide)
+  let s = reduce(initialState, { type: "showBeam", targets: ["t.js#t"] })
+  const first = buildCanvas(index, s)
+  const drawn = (m: CanvasModel) => m.nodes.filter((n) => n.type === "function").length
+  expect(drawn(first)).toBe(40)
+  expect(byId(first, "more:up").count).toBe(161)                       // 200 callers, 39 drawn next to the target
+  s = reduce(s, { type: "more", direction: "up" })
+  const second = buildCanvas(index, s)
+  expect(drawn(second)).toBe(80)
+  expect(byId(second, "more:up").count).toBe(121)
+  expect(second.nodes.some((n) => n.id.startsWith("d.js#"))).toBe(false) // the second layer waits until the first is drawn
+  expect(second.radius?.summary.functions).toBe(first.radius?.summary.functions)
+})
+
+test("the last click leaves no 'more' node standing for one node", () => {
+  // the target and 80 callers: 39 are drawn next to the target, 41 stand behind "more above"
+  const many = buildIndex(makeGraph({
+    nodes: ["t.js#t", ...range(80).map((i) => `c.js#n${i}`)],
+    edges: range(80).map((i): [string, string] => [`c.js#n${i}`, "t.js#t"]),
+  }))
+  let s = reduce(initialState, { type: "showBeam", targets: ["t.js#t"] })
+  expect(byId(buildCanvas(many, s), "more:up").count).toBe(41)
+  s = reduce(s, { type: "more", direction: "up" })
+  const all = buildCanvas(many, s)                                     // 40 came and one alone was left: it is drawn too
+  expect(functionsOf(all)).toHaveLength(81)
+  expect(all.nodes.some((n) => n.type === "more")).toBe(false)
 })
 
 test("hidden ends of beam edges go to the 'more' nodes; an entry point needs a node on the canvas", () => {
@@ -405,7 +444,7 @@ test("entry points are dimmed by the selection; a target from a test file surviv
     expect.arrayContaining(["file:test/price.test.js", "test/price.test.js#<module>"]))
 })
 
-test("clicks in the beam: an entry point selects its nodes, a 'more' node opens a layer, a frame stays open", () => {
+test("clicks in the beam: an entry point selects its nodes, a 'more' node opens the next nodes, a frame stays open", () => {
   const m = buildCanvas(shop, reduce(initialState, { type: "showBeam", targets: [PRICE] }))
   expect(clickAction(shop, byId(m, "entry:route:GET /items"))).toEqual({ type: "select", ids: ["src/items.js#listItems"] })
   expect(clickAction(shop, { id: "more:up", type: "more", label: "", direction: "up", count: 3 })).toEqual({ type: "more", direction: "up" })
@@ -494,25 +533,23 @@ test("a 'more' node never stands for a single node: the node itself is drawn", (
   expect(functionsOf(both)).toEqual(["l.js#a", "l.js#b", "l.js#c", "l.js#d"])
   expect(some(both)).toBe(false)
 
-  // a layer opened by hand that leaves one node behind brings it along: the chain x0 → … → x5, the target is x5
-  const line = buildIndex(makeGraph({ nodes: range(6).map((i) => `c.js#x${i}`), edges: range(5).map((i) => [`c.js#x${i}`, `c.js#x${i + 1}`]) }))
-  let s = reduce(initialState, { type: "showBeam", targets: ["c.js#x5"] })
-  expect(byId(buildCanvas(line, s, 3), "more:up").count).toBe(3)                                   // x5, x4, x3 are drawn
+  // a click that leaves one node behind brings it along: the chain x0 → … → x6, the target is x6
+  const line = buildIndex(makeGraph({ nodes: range(7).map((i) => `c.js#x${i}`), edges: range(6).map((i) => [`c.js#x${i}`, `c.js#x${i + 1}`]) }))
+  let s = reduce(initialState, { type: "showBeam", targets: ["c.js#x6"] })
+  expect(byId(buildCanvas(line, s, 3), "more:up").count).toBe(4)                                   // x6, x5, x4 are drawn
   s = reduce(s, { type: "more", direction: "up" })
-  expect(byId(buildCanvas(line, s, 3), "more:up").count).toBe(2)                                   // x2 came
-  s = reduce(s, { type: "more", direction: "up" })
-  const all = buildCanvas(line, s, 3)                                                              // x1 came and x0 alone was left: it is drawn too
-  expect(functionsOf(all)).toHaveLength(6)
+  const all = buildCanvas(line, s, 3)                                                              // x3, x2, x1 came and x0 alone was left: it is drawn too
+  expect(functionsOf(all)).toHaveLength(7)
   expect(some(all)).toBe(false)
 })
 
-test("a beam grows below as well, a layer at a time; a node on both sides of the targets is drawn once", () => {
+test("a beam grows below as well, 40 nodes a click; a node on both sides of the targets is drawn once", () => {
   const chain = buildIndex(makeGraph({ nodes: chainNodes, edges: chainEdges }))
   const start = reduce(initialState, { type: "showBeam", targets: ["c.js#n200"] })
   const down = byId(buildCanvas(chain, start), "more:down").count
   const more = buildCanvas(chain, reduce(reduce(start, { type: "more", direction: "down" }), { type: "more", direction: "down" }))
-  expect(byId(more, "more:down").count).toBe(down - 2)
-  expect(more.nodes.filter((n) => n.type === "function")).toHaveLength(42)     // a layer opened by hand goes on top of the budget
+  expect(byId(more, "more:down").count).toBe(down - 80)
+  expect(more.nodes.filter((n) => n.type === "function")).toHaveLength(120)    // the nodes a click draws go on top of the budget
   // a calls b and b calls a: each is above and below the other; the budget lets only a and b in, and each counts once
   const loop = buildIndex(makeGraph({
     nodes: ["l.js#a", "l.js#b", "l.js#c", "l.js#d", "l.js#e", "l.js#f"],
@@ -612,10 +649,18 @@ test("the full beam is offered only for a selection within the budget", () => {
   expect(beamFits(radius(2), 2)).toBe(true)
 })
 
+/** The graph of an index with the file gone.js and its node gone.js#f added: the earlier state of a refresh that removed them. */
+const withGone = (index: GraphIndex): Graph => {
+  const gone = makeGraph({ nodes: ["gone.js#f"], edges: [] })
+  return { ...index.graph, files: [...index.graph.files, ...gone.files], nodes: [...index.graph.nodes, ...gone.nodes] }
+}
+
 test("state survives a reindex without dangling ids", () => {
   const s = { ...initialState, view: "beam" as const, beamTargets: ["gone.js#f"], selection: ["gone.js#f", PRICE],
               expandedFiles: ["gone.js", "src/price.js"] }
-  expect(keepExisting(s, shop)).toMatchObject({ view: "overview", beamTargets: [], selection: [PRICE], expandedFiles: ["src/price.js"] })
+  const carried = carryOver(s, pairNodes(withGone(shop), shop.graph), shop)
+  expect(carried.state).toMatchObject({ view: "overview", beamTargets: [], selection: [PRICE], expandedFiles: ["src/price.js"] })
+  expect(carried.lost).toBe(0)                                             // a node that is gone is dropped silently
 })
 
 test("collapse all returns to the folders of the first view", () => {
@@ -645,8 +690,89 @@ test("the canvas node that shows a graph node or a file", () => {
 test("a reindex keeps a folder that still holds a file, keeps the beam while a target is left, and keeps what did not change", () => {
   const s = { ...initialState, expandedFolders: ["a", "gone", "a/b"], view: "beam" as const, beamTargets: ["a/f0.js#f", "gone.js#f"],
               selection: ["a/f0.js#f"], extraUp: 1 }
-  expect(keepExisting(s, big)).toMatchObject({ view: "beam", beamTargets: ["a/f0.js#f"], selection: ["a/f0.js#f"], expandedFolders: ["a"], extraUp: 1 })
-  expect(keepExisting({ ...s, beamTargets: ["gone.js#f"] }, big)).toMatchObject({ view: "overview", beamTargets: [], extraUp: 0, extraDown: 0 })
+  const fromBig = pairNodes(withGone(big), big.graph)
+  expect(carryOver(s, fromBig, big).state).toMatchObject({ view: "beam", beamTargets: ["a/f0.js#f"], selection: ["a/f0.js#f"], expandedFolders: ["a"], extraUp: 1 })
+  expect(carryOver({ ...s, beamTargets: ["gone.js#f"] }, fromBig, big).state).toMatchObject({ view: "overview", beamTargets: [], extraUp: 0, extraDown: 0 })
   const kept = { ...initialState, selection: [PRICE], expandedFiles: ["src/price.js"], hideTests: true, includeUnsure: false }
-  expect(keepExisting(kept, shop)).toEqual(kept)
+  expect(carryOver(kept, pairNodes(shop.graph, shop.graph), shop)).toEqual({ state: kept, lost: 0 })
+})
+
+test("after a refresh the selection and the beam follow the function, not the id", () => {
+  const before = swap("S", "I"), after = swap("I", "S")
+  const state = { ...initialState, view: "beam" as const, selection: ["a.ts#C.read"], beamTargets: ["a.ts#C.read"] }
+  const carried = carryOver(state, pairNodes(before, after), buildIndex(after))
+  expect(carried.state.selection).toEqual(["a.ts#C.read~2"])
+  expect(carried.state.beamTargets).toEqual(["a.ts#C.read~2"])
+  expect(carried.lost).toBe(0)
+})
+
+test("a node whose pair is ambiguous is dropped and counted", () => {
+  const after = handlers("3", "4")
+  const carried = carryOver({ ...initialState, selection: ["a.ts#h"] }, pairNodes(handlers("1", "2"), after), buildIndex(after))
+  expect(carried.state.selection).toEqual([])
+  expect(carried.lost).toBe(1)
+})
+
+test("an expanded file follows a file moved whole", () => {
+  const before = makeGraph({ nodes: ["old.ts#f"], edges: [], files: { "old.ts": { hash: "X" } } })
+  const after = makeGraph({ nodes: ["new.ts#f"], edges: [], files: { "new.ts": { hash: "X" } } })
+  const carried = carryOver({ ...initialState, expandedFiles: ["old.ts"], selection: ["old.ts#f"] }, pairNodes(before, after), buildIndex(after))
+  expect(carried.state.expandedFiles).toEqual(["new.ts"])
+  expect(carried.state.selection).toEqual(["new.ts#f"])
+})
+
+test("the overview carries the marks, and a new cycle is a link between its files", () => {
+  const model = buildCanvas(index, { ...initialState, expandedFiles: ["a.js"] }, 40, report)
+  expect(byId(model, "a.js#g")).toMatchObject({ mark: { status: "rewired", noCallers: "sure" } })
+  expect(byId(model, "file:a.js")).toMatchObject({ mark: { added: 0, changed: 2, alert: false } })
+  expect(byId(model, "file:c.js")).toMatchObject({ mark: { alert: true } })
+  expect(edgeOf(model, "file:d.js->file:c.js")).toMatchObject({ mark: "alert", overlay: true, count: 1 })
+  expect(buildCanvas(index, initialState).nodes.every((n) => !("mark" in n) || n.mark === undefined)).toBe(true)
+})
+
+test("the view 'changes' draws the added and changed functions in their files, in order, with the new link marked", () => {
+  const model = buildCanvas(index, reduce(initialState, { type: "changes" }), 40, report)
+  expect(model.nodes.filter((n) => n.type === "function").map((n) => n.id)).toEqual(["a.js#f", "a.js#g", "b.js#h", "t.test.js#t"])
+  expect(model.nodes.filter((n) => n.type === "file").map((n) => n.id)).toEqual(["file:a.js", "file:b.js", "file:t.test.js"])
+  expect(edgeOf(model, "a.js#f->b.js#h")).toMatchObject({ mark: "added" })
+  expect(edgeOf(model, "t.test.js#t->a.js#f")?.mark).toBeUndefined()
+  expect(model.radius).toBeNull()
+  const hidden = buildCanvas(index, { ...reduce(initialState, { type: "changes" }), hideTests: true }, 40, report)
+  expect(hidden.nodes.some((n) => n.id === "t.test.js#t")).toBe(false)
+  expect(buildCanvas(index, reduce(initialState, { type: "changes" }), 40, null).nodes).toEqual([])
+  expect(buildCanvas(index, reduce(initialState, { type: "changes" }), 40, makeReport(g, { base: null })).nodes).toEqual([])
+})
+
+test("the view 'changes' keeps the budget: a 'more' node opens the next 40, and never stands for one node", () => {
+  const ids = range(100).map((i) => `big.js#n${i}`)
+  const big = makeGraph({ nodes: ids, edges: [] })
+  const many = (n: number) => makeReport(big, { nodes: ids.slice(0, n).map((id) => ({ status: "added" as const, id })) })
+  const drawn = (state: CanvasState, n: number) => {
+    const model = buildCanvas(buildIndex(big), state, 40, many(n))
+    return [model.nodes.filter((x) => x.type === "function").length, model.nodes.find((x) => x.id === "more:changes")?.label]
+  }
+  const first = reduce(initialState, { type: "changes" })
+  expect(drawn(first, 100)).toEqual([40, "60 more changes"])
+  expect(drawn(reduce(first, { type: "more", direction: "changes" }), 100)).toEqual([80, "20 more changes"])
+  expect(drawn(first, 41)).toEqual([41, undefined])
+})
+
+test("a click in the view 'changes' selects a function and dims what its radius does not reach", () => {
+  const state = reduce(reduce(initialState, { type: "changes" }), { type: "select", ids: ["b.js#h"] })
+  const model = buildCanvas(index, state, 40, report)
+  expect(byId(model, "b.js#h")).toMatchObject({ isTarget: true, dim: false })
+  expect(byId(model, "a.js#g")).toMatchObject({ dim: true })
+  expect(model.radius?.targets).toEqual(["b.js#h"])
+})
+
+test("a collapsed folder sums marks and an alert on an existing edge leaves the edge count alone", () => {
+  const changes = makeReport(big.graph, {
+    nodes: [{ status: "added", id: "a/f0.js#f" }, { status: "changed", id: "a/f1.js#f" }],
+    findings: [{ kind: "cycle", state: "new", files: ["a/f0.js", "b/f0.js"], links: [],
+      newLinks: [link("a/f0.js", "b/f0.js"), link("a/f1.js", "b/f1.js")] }],
+  })
+  const model = buildCanvas(big, initialState, 40, changes)
+  expect(byId(model, "folder:a").mark).toEqual({ added: 1, changed: 1, alert: true })
+  expect(model.edges).toEqual([expect.objectContaining({ id: "folder:a->folder:b", count: 50, mark: "alert" })])
+  expect(model.edges[0].overlay).toBeUndefined()
 })

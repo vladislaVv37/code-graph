@@ -7,6 +7,7 @@ import {
   type EngineSlot, type LaidOut, type LayoutEngine,
 } from "../../web/src/layout.js"
 import { buildCanvas, initialState, reduce, type CanvasEdge, type CanvasModel, type CanvasNode } from "../../web/src/state.js"
+import { index, report } from "./helpers.js"
 
 const shop = buildIndex(indexProject("test/fixtures/shop"))
 const range = (n: number) => Array.from({ length: n }, (_, i) => i)
@@ -313,4 +314,15 @@ test("a node with a link out of its frame stays where ELK puts it; the top level
   const files = range(20).map((i) => fileNode(`l${i}.js`))
   expect(rowLinks(model(files))).toHaveLength(8)
   expect(rowLinks(model([{ id: "more:up", type: "more", label: "3 more above", direction: "up", count: 3 }, ...files]))).toEqual([])
+})
+
+test("marks move nothing: the layout key of the overview and of a beam is the same with and without a report", () => {
+  for (const state of [initialState, { ...initialState, expandedFiles: ["a.js"] }, reduce(initialState, { type: "showBeam", targets: ["b.js#h"] })]) {
+    expect(layoutKey(buildCanvas(index, state, 40, report))).toBe(layoutKey(buildCanvas(index, state)))
+  }
+})
+
+test("a cycle overlay leaves the invisible links between the rows alone", () => {
+  const nodes = range(26).map(i => fileNode(`f${i}.js`))
+  expect(layoutKey(model(nodes, [{ ...link("file:f0.js", "file:f1.js"), overlay: true, mark: "alert" }]))).toEqual(layoutKey(model(nodes)))
 })

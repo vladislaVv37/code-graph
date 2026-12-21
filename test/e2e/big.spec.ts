@@ -203,7 +203,7 @@ test("while a layout is on its way a notice stands over the picture, shown only 
   await expect(page.getByTestId("layout-pending")).toHaveCount(0)
 })
 
-test("a beam over the budget keeps the nearest functions between two 'more' nodes; a click on one opens a layer and it stays", async ({ page }) => {
+test("a beam over the budget keeps the nearest functions between two 'more' nodes; a click on one draws 40 more nodes and it stays", async ({ page }) => {
   await page.goto("/")
   await page.getByTestId("search").fill("n200")
   await page.keyboard.press("Enter")
@@ -218,10 +218,23 @@ test("a beam over the budget keeps the nearest functions between two 'more' node
   await dragIntoWindow(page, "more:up")
   const corner = await watchCorner(page, "more:up")
   await up.click()
-  await expect(up).toHaveText("179 more above")
-  await expect(functions).toHaveCount(41)
+  await expect(up).toHaveText("140 more above")
+  await expect(functions).toHaveCount(80)
   await expect(node(page, "chain/m8.js#n179")).toHaveCount(1)
   expect(await corner.worst()).toBeLessThan(1)
+})
+
+test("the 'more' buttons of a beam are in the window when the beam opens; a click draws 40 more nodes", async ({ page }) => {
+  await page.goto("/")
+  await page.getByTestId("search").fill("n200")
+  await page.keyboard.press("Enter")
+  await expect(functions).toHaveCount(40)
+  await expect(page.getByTestId("more-up-button")).toBeInViewport()
+  await expect(page.getByTestId("more-up-button")).toHaveText("180 more above")
+  await expect(page.getByTestId("more-down-button")).toBeInViewport()
+  await page.getByTestId("more-up-button").click()
+  await expect(functions).toHaveCount(80)
+  await expect(page.getByTestId("more-up-button")).toHaveText("140 more above")
 })
 
 test("a beam wider than the window opens on its target, at the readable zoom, with the map", async ({ page }) => {

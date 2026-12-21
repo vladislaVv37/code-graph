@@ -80,32 +80,64 @@ export function isBuiltinMethodName(name: string, bundle: ProgramBundle): boolea
 
 type HeritageDeclaration = ts.ClassLikeDeclaration | ts.InterfaceDeclaration
 
-/** Base type symbol → project classes and interfaces that name it in `extends` or `implements`. */
-type HeritageIndex = Map<ts.Symbol, HeritageDeclaration[]>
+interface DispatchIndex {
+  children: Map<ts.Symbol, HeritageDeclaration[]>     // base type → classes and interfaces naming it in extends or implements
+  literals: Map<ts.Symbol, Map<string, GraphNode[]>>  // contextual type → member name → object methods
+}
 
-const heritageIndexes = new WeakMap<ProgramBundle, HeritageIndex>()
+const dispatchIndexes = new WeakMap<ProgramBundle, DispatchIndex>()
 
-/** The symbol other code names a class or interface by: its own name, or the variable of `const X = class {}`. */
-function typeSymbolOf(d: HeritageDeclaration, checker: ts.TypeChecker): ts.Symbol | undefined {
+/** Use the type itself for an object type alias, and the variable for `const X = class {}`. */
+function typeSymbolOf(d: HeritageDeclaration | ts.TypeLiteralNode, checker: ts.TypeChecker): ts.Symbol | undefined {
+  if (ts.isTypeLiteralNode(d)) return checker.getTypeAtLocation(d).getSymbol()
   if (d.name) return checker.getSymbolAtLocation(d.name)
   let p: ts.Node = d.parent
   while (ts.isParenthesizedExpression(p)) p = p.parent
   return ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) ? checker.getSymbolAtLocation(p.name) : undefined
 }
 
+/**
+ * TypeScript supplies the expected type in `const a: I = { … }` and `{ … } satisfies I`. Index by that type's
+ * symbol because two different interfaces may inherit the same method from a common base.
+ */
+function indexLiteral(literal: ts.ObjectLiteralExpression, checker: ts.TypeChecker, table: NodeTable,
+  literals: DispatchIndex["literals"]): void {
+  let members: Map<string, GraphNode[]> | undefined
+  for (const member of literal.properties) {
+    if (!ts.isMethodDeclaration(member) && !ts.isPropertyAssignment(member)) continue
+    const node = table.byDeclaration(member)
+    if (!node) continue
+    const name = propertyNameText(member.name)
+    if (name === undefined) continue
+    if (!members) {
+      const type = checker.getContextualType(literal)?.getNonNullableType()
+      const owner = type?.getSymbol()
+      if (!owner || !(owner.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeLiteral))) return
+      members = literals.get(owner)
+      if (!members) literals.set(owner, (members = new Map()))
+    }
+    const list = members.get(name)
+    if (list) list.push(node)
+    else members.set(name, [node])
+  }
+}
+
 /** Built once per bundle from the project files of the table. */
-function heritageIndex(bundle: ProgramBundle, table: NodeTable): HeritageIndex {
-  let index = heritageIndexes.get(bundle)
+function dispatchIndex(bundle: ProgramBundle, table: NodeTable): DispatchIndex {
+  let index = dispatchIndexes.get(bundle)
   if (index) return index
   const { checker } = bundle
-  const children: HeritageIndex = new Map()
+  const children: DispatchIndex["children"] = new Map()
+  const literals: DispatchIndex["literals"] = new Map()
   const visit = (n: ts.Node): void => {
-    if ((ts.isClassLike(n) || ts.isInterfaceDeclaration(n)) && n.heritageClauses) {
+    if (ts.isObjectLiteralExpression(n)) indexLiteral(n, checker, table, literals)
+    else if ((ts.isClassLike(n) || ts.isInterfaceDeclaration(n)) && n.heritageClauses) {
       for (const clause of n.heritageClauses) {
         for (const t of clause.types) {
           const e = skipOuter(t.expression)
           let base = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e)
           if (base && base.flags & ts.SymbolFlags.Alias) base = checker.getAliasedSymbol(base)
+          if (base && base.flags & ts.SymbolFlags.TypeAlias) base = checker.getDeclaredTypeOfSymbol(base).getSymbol()
           if (!base) continue
           const list = children.get(base)
           if (list) list.push(n)
@@ -116,8 +148,8 @@ function heritageIndex(bundle: ProgramBundle, table: NodeTable): HeritageIndex {
     ts.forEachChild(n, visit)
   }
   for (const sf of projectSourceFiles(table, bundle)) ts.forEachChild(sf, visit)
-  index = children
-  heritageIndexes.set(bundle, index)
+  index = { children, literals }
+  dispatchIndexes.set(bundle, index)
   return index
 }
 
@@ -126,31 +158,41 @@ const isInstanceMember = (m: ts.Node): m is ts.MethodDeclaration | ts.PropertyDe
   && !isStaticMember(m)
 
 /**
- * The nodes a call may dispatch to besides its declared target (unsure `dispatch` links). For each declaration
- * that is an instance member of a class or an interface (a method, a method or property signature, an abstract
- * method, a class field), the same-named instance member nodes of every project class that extends or implements
- * its owner, directly or through other classes and interfaces. Static members give nothing; calls through `super`
- * are the caller's to exclude. Ordered by id.
+ * Possible implementations of a member (unsure `dispatch` links), ordered by id. Follow object literals typed
+ * by the interface or object type and classes that extend or implement it, including indirect descendants.
+ * The caller excludes calls through `super`.
  */
-export function dispatchTargets(declarations: ts.Declaration[], bundle: ProgramBundle, table: NodeTable): GraphNode[] {
+export function dispatchTargets(declarations: ts.Declaration[], bundle: ProgramBundle, table: NodeTable,
+  callee?: ts.Expression): GraphNode[] {
+  const { checker } = bundle
   const out = new Set<GraphNode>()
   for (const d of declarations) {
-    if (!isInstanceMember(d) || !(ts.isClassLike(d.parent) || ts.isInterfaceDeclaration(d.parent))) continue
+    if (!isInstanceMember(d)) continue
+    if (!ts.isClassLike(d.parent) && !ts.isInterfaceDeclaration(d.parent) && !ts.isTypeLiteralNode(d.parent)) continue
     const name = propertyNameText(d.name)
-    const owner = typeSymbolOf(d.parent, bundle.checker)
+    let owner = typeSymbolOf(d.parent, checker)
     if (name === undefined || !owner) continue
-    const index = heritageIndex(bundle, table)
+    const { children, literals } = dispatchIndex(bundle, table)
+    // An inherited signature belongs to the base, but a call on a derived interface only reaches its own branch.
+    if (!ts.isClassLike(d.parent) && callee && (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))) {
+      const receiver = checker.getTypeAtLocation(callee.expression).getNonNullableType()
+      const symbol = receiver.getSymbol()
+      if (symbol && symbol !== owner && (symbol.flags & ts.SymbolFlags.Interface)
+        && receiver.getProperty(name)?.declarations?.includes(d)) owner = symbol
+    }
     const seen = new Set<ts.Symbol>([owner])
     const queue = [owner]
     while (queue.length > 0) {
-      for (const child of index.get(queue.shift()!) ?? []) {
+      const current = queue.shift()!
+      for (const node of literals.get(current)?.get(name) ?? []) out.add(node)
+      for (const child of children.get(current) ?? []) {
         if (ts.isClassLike(child)) {
           for (const m of child.members) {
             const node = isInstanceMember(m) && propertyNameText(m.name) === name ? table.byDeclaration(m) : undefined
             if (node) out.add(node)
           }
         }
-        const symbol = typeSymbolOf(child, bundle.checker)
+        const symbol = typeSymbolOf(child, checker)
         if (symbol && !seen.has(symbol)) {
           seen.add(symbol)
           queue.push(symbol)

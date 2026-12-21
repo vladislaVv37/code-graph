@@ -584,9 +584,11 @@ go()
     `db.${e}#make -> db.${e}#Db call sure`,
     `main.${e}#<module> -> db.${e}#<module> import sure`,
     `main.${e}#<module> -> main.${e}#go call sure`,
+    `main.${e}#go -> db.${e}#<module> import sure`,
     `main.${e}#go -> db.${e}#Db.get call sure`,
     `main.${e}#go -> db.${e}#make call sure`,
   ])
+  expect(linesOf(g, `main.${e}#go`, `db.${e}#<module>`, "import")).toEqual([4, 5])
   // line 5, the value \`make()\` returned: the compiler types it in .js; in .ts it is a call by name, and \`get\` is a built-in name
   expect(linesOf(g, `main.${e}#go`, `db.${e}#Db.get`)).toEqual(e === "js" ? [3, 4, 5] : [3, 4])
   expect(counts(g)).toEqual({ unlinked: 0, memberCalls: e === "js" ? 0 : 1 })

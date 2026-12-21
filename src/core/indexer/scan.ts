@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { resolve } from "node:path"
 import ignoreFactory from "ignore"
 import picomatch from "picomatch"
 import { byCode } from "../graph/index.js"
+import type { SkippedFile } from "../model.js"
+import { fileHash } from "../view/disk.js"
+import type { ProjectView } from "../view/types.js"
 import { DEFAULT_TEST_FILES, type ProjectConfig } from "./projectConfig.js"
 
 export interface ScannedFile {
@@ -11,7 +11,7 @@ export interface ScannedFile {
   abs: string // absolute, separator "/"
   lang: "js" | "jsx" | "ts" | "tsx"
   text: string
-  hash: string // sha1 of the file bytes, hex
+  hash: string // sha1 of the file with CRLF treated as LF
   lines: number
   isTest: boolean
 }
@@ -36,77 +36,75 @@ const countLines = (text: string) => {
 }
 
 export function scanProject(
-  rootDir: string,
+  view: ProjectView,
   config: ProjectConfig,
   extraIgnore: string[] = [],
-): { files: ScannedFile[]; skipped: number } {
-  if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
-    throw new Error(`Directory not found: ${rootDir}`)
-  }
-  const absRoot = resolve(rootDir).replace(/\\/g, "/").replace(/\/$/, "")
+): { files: ScannedFile[]; skipped: SkippedFile[] } {
+  const absRoot = view.root
+  if (!view.dirExists(absRoot)) throw new Error(`Directory not found: ${absRoot}`)
   const gitignore = ignoreFactory()
-  try {
-    gitignore.add(readFileSync(`${absRoot}/.gitignore`, "utf8"))
-  } catch {
-    // no .gitignore in the root
-  }
+  // no .gitignore in the root: nothing is ignored by it
+  const ignoreFile = view.readFile(`${absRoot}/.gitignore`)
+  if (ignoreFile !== undefined) gitignore.add(ignoreFile.toString("utf8"))
   const isIgnoredByMask = picomatch([...config.ignore, ...extraIgnore], { dot: true })
   const isTest = picomatch(config.testFiles ?? DEFAULT_TEST_FILES, { dot: true })
   const hasMasks = config.ignore.length + extraIgnore.length > 0
 
   const files: ScannedFile[] = []
-  let skipped = 0
+  const skipped: SkippedFile[] = []
 
   const walk = (rel: string) => {
-    let entries
-    try {
-      entries = readdirSync(rel === "" ? absRoot : `${absRoot}/${rel}`, { withFileTypes: true })
-    } catch {
-      return
-    }
+    const entries = view.readDir(rel === "" ? absRoot : `${absRoot}/${rel}`)
+    if (entries === undefined) return
     for (const e of entries) {
       const path = rel === "" ? e.name : `${rel}/${e.name}`
-      if (e.isDirectory()) {
+      if (e.kind === "dir") {
         if (SKIPPED_DIRS.has(e.name) || e.name.startsWith(".")) continue
         if (gitignore.ignores(`${path}/`)) continue
         if (hasMasks && isIgnoredByMask(path)) continue
         walk(path)
         continue
       }
-      if (!e.isFile()) continue
+      if (e.kind !== "file") continue
       const lang = langOf(e.name)
       const isUnsupported = e.name.endsWith(".vue") || e.name.endsWith(".svelte")
       if (!lang && !isUnsupported) continue
       if (lang && isDeclaration(e.name)) continue
       if (gitignore.ignores(path)) continue
       if (hasMasks && isIgnoredByMask(path)) continue
-      if (!lang || isUnsupported || e.name.endsWith(".min.js")) {
-        skipped++
+      if (!lang || isUnsupported) {
+        skipped.push({ path, reason: "unsupported" })
+        continue
+      }
+      if (e.name.endsWith(".min.js")) {
+        skipped.push({ path, reason: "minified" })
         continue
       }
       const abs = `${absRoot}/${path}`
-      try {
-        if (statSync(abs).size > MAX_BYTES) {
-          skipped++
-          continue
-        }
-        const bytes = readFileSync(abs)
-        const text = bytes.toString("utf8")
-        files.push({
-          path,
-          abs,
-          lang,
-          text,
-          hash: createHash("sha1").update(bytes).digest("hex"),
-          lines: countLines(text),
-          isTest: isTest(path),
-        })
-      } catch {
-        skipped++
+      const size = view.fileSize(abs)
+      if (size !== undefined && size > MAX_BYTES) {
+        skipped.push({ path, reason: "too-large" })
+        continue
       }
+      const bytes = size === undefined ? undefined : view.readFile(abs)
+      if (bytes === undefined) {
+        skipped.push({ path, reason: "unreadable" })
+        continue
+      }
+      const text = bytes.toString("utf8")
+      files.push({
+        path,
+        abs,
+        lang,
+        text,
+        hash: fileHash(bytes),
+        lines: countLines(text),
+        isTest: isTest(path),
+      })
     }
   }
   walk("")
   files.sort((a, b) => byCode(a.path, b.path))
+  skipped.sort((a, b) => byCode(a.path, b.path))
   return { files, skipped }
 }

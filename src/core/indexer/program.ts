@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs"
-import { resolve } from "node:path"
 import ts from "typescript"
+import { decodeText, viewKey } from "../view/disk.js"
+import type { ProjectView } from "../view/types.js"
 import type { ScannedFile } from "./scan.js"
 
 export interface ProgramBundle {
@@ -8,6 +8,7 @@ export interface ProgramBundle {
   checker: ts.TypeChecker
   sourceFile(path: string): ts.SourceFile // by ScannedFile.path
   host: ts.ModuleResolutionHost          // the host the program resolved its imports with; resolve module paths with it
+  view: ProjectView                      // the view the program read the project through; ask it, not the disk
 }
 
 /** The tool's own compiler settings, used as they are when the project has no config file. */
@@ -19,20 +20,33 @@ const TOOL_OPTIONS: ts.CompilerOptions = {
   types: [],
 }
 
+/** The three reads of the compiler, answered by the view. */
+const viewReads = (view: ProjectView) => ({
+  readFile: (fileName: string): string | undefined => {
+    const bytes = view.readFile(fileName)
+    return bytes === undefined ? undefined : decodeText(bytes)
+  },
+  fileExists: (fileName: string): boolean => view.fileExists(fileName),
+  directoryExists: (directoryName: string): boolean => view.dirExists(directoryName),
+})
+
 /**
  * Reads tsconfig.json, else jsconfig.json, from the root. Null when there is none, and when the file cannot be read,
  * has a syntax error or makes the parser throw: such a file is ignored. Never throws. Options the compiler does not
  * know and an `extends` that leads nowhere are not errors here: the options that could be read are kept.
  */
-function readOptions(absRoot: string): ts.CompilerOptions | null {
-  const name = ["tsconfig.json", "jsconfig.json"].find((n) => existsSync(`${absRoot}/${n}`))
+function readOptions(view: ProjectView): ts.CompilerOptions | null {
+  const absRoot = view.root
+  const name = ["tsconfig.json", "jsconfig.json"].find((n) => view.fileExists(`${absRoot}/${n}`))
   if (!name) return null
   try {
     const configPath = `${absRoot}/${name}`
-    const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile)
+    const reads = viewReads(view)
+    const { config, error } = ts.readConfigFile(configPath, reads.readFile)
     if (error) return null
-    // readDirectory is stubbed: only the options matter, the file list comes from the scan
-    const host: ts.ParseConfigHost = { ...ts.sys, readDirectory: () => [] }
+    // readDirectory is stubbed: only the options matter, the file list comes from the scan;
+    // the view's reads go along, so that an `extends` chain is read from the same state as the project
+    const host: ts.ParseConfigHost = { ...ts.sys, ...reads, readDirectory: () => [] }
     return ts.parseJsonConfigFileContent(config ?? {}, host, absRoot, undefined, configPath).options
   } catch {
     return null
@@ -79,12 +93,6 @@ export function usesCommonJs(file: ts.SourceFile): boolean {
   return visit(file)
 }
 
-/** A path as the file system compares it: forward slashes, lower-cased where file names are not case-sensitive. */
-const canonicalPath = (path: string): string => {
-  const slashed = path.replace(/\\/g, "/")
-  return ts.sys.useCaseSensitiveFileNames ? slashed : slashed.toLowerCase()
-}
-
 const DECLARATION_TWINS: Record<string, string[]> = { ts: ["js", "jsx"], mts: ["mjs"], cts: ["cjs"] }
 
 /**
@@ -97,19 +105,31 @@ const DECLARATION_TWINS: Record<string, string[]> = { ts: ["js", "jsx"], mts: ["
  * A declaration file whose JavaScript twin is a scanned file does not exist for the compiler: `X.d.ts` when `X.js` or
  * `X.jsx` is scanned, `X.d.mts` when `X.mjs` is, `X.d.cts` when `X.cjs` is. Module resolution then falls through to the
  * JavaScript source, so imports of it and calls into it reach the project file. Other declaration files are untouched.
+ *
+ * Files are read, files and folders found and folders listed through the view (the compiler's own library files too),
+ * so that an earlier state of the folder is read as that state.
  */
-function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[]): ts.CompilerHost {
+function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[], view: ProjectView): ts.CompilerHost {
   const host = ts.createCompilerHost(options)
-  const scanned = new Set(files.map((f) => canonicalPath(f.abs)))
-  const baseExists = host.fileExists
+  const reads = viewReads(view)
+  host.readFile = reads.readFile
+  host.directoryExists = reads.directoryExists
+  // the compiler lists the type packages under `typeRoots` with it. As `ts.sys` does, a link to a folder counts
+  // (pnpm links the packages of `node_modules/@types`), and the names are sorted
+  host.getDirectories = (path) => (view.readDir(path) ?? [])
+    .filter((e) => e.kind === "dir" || (e.kind === "other" && view.dirExists(`${path.replace(/[\\/]+$/, "")}/${e.name}`)))
+    .map((e) => e.name)
+    .sort()
+  const scanned = new Set(files.map((f) => viewKey(f.abs)))
+  const baseExists = reads.fileExists
   host.fileExists = (fileName) => {
     const declaration = /\.d\.([cm]?ts)$/i.exec(fileName)
     if (declaration) {
-      const stem = canonicalPath(fileName.slice(0, declaration.index))
+      const stem = viewKey(fileName.slice(0, declaration.index))
       const twins = DECLARATION_TWINS[declaration[1].toLowerCase()]
       if (twins.some((ext) => scanned.has(`${stem}.${ext}`))) return false
     }
-    return baseExists.call(host, fileName)
+    return baseExists(fileName)
   }
   const base = host.getSourceFile
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
@@ -129,17 +149,55 @@ function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[]):
   return host
 }
 
-export function createProgramBundle(rootDir: string, files: ScannedFile[]): ProgramBundle {
-  const absRoot = resolve(rootDir).replace(/\\/g, "/")
-  const fromConfig = readOptions(absRoot)
+/** A walk deeper than this from a file marks the start of the chain that overflowed the loader. */
+const DEEP_CHAIN = 500
+
+/**
+ * The project path of the file the deepest import chain starts at: the files are walked in the order of the root
+ * names, depth-first, with an explicit stack (the walk must not overflow where the loader did) and one visited set;
+ * the first file whose walk goes deeper than `DEEP_CHAIN` is the start. When none does, the first file.
+ */
+function deepChainStart(files: readonly ScannedFile[], options: ts.CompilerOptions, host: ts.CompilerHost): string {
+  const visited = new Set<string>()
+  for (const file of files) {
+    const stack: { fileName: string; depth: number }[] = [{ fileName: file.abs, depth: 1 }]
+    while (stack.length > 0) {
+      const { fileName, depth } = stack.pop()!
+      const key = viewKey(fileName)
+      if (visited.has(key)) continue
+      visited.add(key)
+      if (depth > DEEP_CHAIN) return file.path
+      const text = host.readFile(fileName)
+      if (text === undefined) continue
+      // JavaScript imports too: the loader follows `require` in .js files
+      for (const imported of ts.preProcessFile(text, true, true).importedFiles) {
+        const resolved = ts.resolveModuleName(imported.fileName, fileName, options, host).resolvedModule
+        if (resolved) stack.push({ fileName: resolved.resolvedFileName, depth: depth + 1 })
+      }
+    }
+  }
+  return files[0].path
+}
+
+export function createProgramBundle(view: ProjectView, files: ScannedFile[]): ProgramBundle {
+  const fromConfig = readOptions(view)
   const base: ts.CompilerOptions = fromConfig === null ? TOOL_OPTIONS : withToolDefaults(fromConfig)
   const options: ts.CompilerOptions = { ...base, allowJs: true, checkJs: false, noEmit: true, skipLibCheck: true }
-  const host = createHost(options, files)
-  const program = ts.createProgram({ rootNames: files.map((f) => f.abs), options, host })
+  const host = createHost(options, files, view)
+  let program: ts.Program
+  try {
+    program = ts.createProgram({ rootNames: files.map((f) => f.abs), options, host })
+  } catch (error) {
+    // the loader follows imports by recursion: a long enough chain of files overflows the stack
+    if (!(error instanceof RangeError) || !/call stack/i.test(error.message)) throw error
+    const start = deepChainStart(files, options, host)
+    throw new Error(`The import chain that starts at ${start} is too deep for the TypeScript loader: more than about 1,000 files, each importing the next. Shorten the chain or leave a part of it out with --ignore.`, { cause: error })
+  }
   const absByPath = new Map(files.map((f) => [f.path, f.abs]))
   return {
     program,
     host,
+    view,
     checker: program.getTypeChecker(),
     sourceFile(path) {
       const abs = absByPath.get(path)

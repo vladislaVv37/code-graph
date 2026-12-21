@@ -34,6 +34,7 @@ export interface CanvasProps {
    * request with none it has is ignored.
    */
   reveal?: { ids: string[]; seq: number }
+  onFirstLayout?(): void
   onNodeClick(node: CanvasNode): void
   onNodeDoubleClick(node: CanvasNode): void
   onPaneClick(): void
@@ -194,7 +195,7 @@ function ViewportFollower({ landing, reveal, wrapper, onWhole }: {
   return null
 }
 
-export function Canvas({ model, anchor, focus, reveal, onNodeClick, onNodeDoubleClick, onPaneClick }: CanvasProps) {
+export function Canvas({ model, anchor, focus, reveal, onFirstLayout, onNodeClick, onNodeDoubleClick, onPaneClick }: CanvasProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const latest = useRef(0)
   const onScreen = useRef<LaidOut | null>(null)       // the layout in the window, whose boxes the anchor is looked up in
@@ -232,6 +233,14 @@ export function Canvas({ model, anchor, focus, reveal, onNodeClick, onNodeDouble
     // anchor and the focus are the ones of the action that made this key
   }, [layoutKey])
 
+  const pictured = useRef(false)
+  useEffect(() => {
+    if (laidOut && !pictured.current) {
+      pictured.current = true
+      onFirstLayout?.()
+    }
+  }, [laidOut, onFirstLayout])
+
   const clickNode = useCallback<NodeMouseHandler<FlowNode>>((_, flowNode) => onNodeClick(flowNode.data.node), [onNodeClick])
   const doubleClickNode = useCallback<NodeMouseHandler<FlowNode>>((_, flowNode) => onNodeDoubleClick(flowNode.data.node), [onNodeDoubleClick])
 
@@ -259,9 +268,12 @@ export function Canvas({ model, anchor, focus, reveal, onNodeClick, onNodeDouble
   }), [layout, shown])
   const edges = useMemo<FlowEdge[]>(() => !layout || !shown ? [] : shown.edges.map((edge) => ({
     id: edge.id, source: edge.source, target: edge.target, type: "routed", data: { points: layout.routes[edge.id] },
-    className: `${edge.unsure ? "unsure" : "sure"}${edge.dim ? " dim" : ""}`,
+    className: `${edge.unsure ? "unsure" : "sure"}${edge.dim ? " dim" : ""}${edge.mark ? " " + edge.mark : ""}`,
     markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-    ...(edge.count > 1 ? { label: String(edge.count) } : {}),
+    ...(edge.mark ? {
+      label: m.ui.changeSign[edge.mark] + (edge.count > 1 ? " " + edge.count : ""),
+      ariaLabel: edge.mark === "alert" ? m.ui.cycleLink : m.ui.addedLink,
+    } : edge.count > 1 ? { label: String(edge.count) } : {}),
     selectable: false, focusable: false, deletable: false,
   })), [layout, shown])
 

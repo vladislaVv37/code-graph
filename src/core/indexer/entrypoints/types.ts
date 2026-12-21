@@ -15,6 +15,7 @@ export interface DetectorContext {
   config: ProjectConfig
   packageJson: Record<string, unknown> | null     // package.json from the project root
   importedFiles: Set<string>                      // files imported by at least one project file
+  valueImportedFiles: Set<string>                 // files another project file imports a value from
 }
 
 export interface EntryPointDetector { name: string; detect(ctx: DetectorContext): EntryPoint[] }

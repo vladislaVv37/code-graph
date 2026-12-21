@@ -7,6 +7,7 @@ import { createProgramBundle } from "../../src/core/indexer/program.js"
 import { readProjectConfig } from "../../src/core/indexer/projectConfig.js"
 import { scanProject } from "../../src/core/indexer/scan.js"
 import type { Graph } from "../../src/core/model.js"
+import { diskView } from "../../src/core/view/disk.js"
 import { edgeList } from "./helpers/graph.js"
 import { tree } from "./helpers/tree.js"
 
@@ -176,7 +177,7 @@ test("a half-written file does not break indexing", () => {
 
 test("graph envelope", () => {
   const g = indexProject(tree({ "a.js": "function f() {}\n" }))
-  expect(g).toMatchObject({ schemaVersion: 1, tool: { name: "codegraph", typescript: "5.9.3" }, edges: [], entryPoints: [], unresolved: [] })
+  expect(g).toMatchObject({ schemaVersion: 2, tool: { name: "codegraph", typescript: "5.9.3" }, edges: [], entryPoints: [], unresolved: [] })
   expect(g.root).not.toContain("\\")
   expect(g.files).toEqual([expect.objectContaining({ path: "a.js", lang: "js", lines: 1, isTest: false })])
   expect(g.stats).toMatchObject({ files: 1, skippedFiles: 0, nodes: 2 })
@@ -196,8 +197,9 @@ test("doc and signature do not depend on line endings", () => {
 
 test("claimAnonymous turns a callback into a node", () => {
   const root = tree({ "app.js": 'register("job", () => { work() })\nfunction work() {}\n' })
-  const files = scanProject(root, readProjectConfig(root)).files
-  const bundle = createProgramBundle(root, files)
+  const view = diskView(root)
+  const files = scanProject(view, readProjectConfig(view)).files
+  const bundle = createProgramBundle(view, files)
   const table = collectNodes(bundle, files)
   let fn: ts.ArrowFunction | undefined
   const visit = (n: ts.Node): void => { if (ts.isArrowFunction(n)) fn = n; else ts.forEachChild(n, visit) }
@@ -218,8 +220,9 @@ test("functions nested in a claimed callback take its name and become its childr
     "function helper() {}",
     "",
   ].join("\n") })
-  const files = scanProject(root, readProjectConfig(root)).files
-  const bundle = createProgramBundle(root, files)
+  const view = diskView(root)
+  const files = scanProject(view, readProjectConfig(view)).files
+  const bundle = createProgramBundle(view, files)
   const table = collectNodes(bundle, files)
   expect(table.nodes.map((n) => n.id)).toEqual(["app.js#<module>", "app.js#helper", "app.js#helper.inner", "app.js#fmt", "app.js#helper~2"])
   let fn: ts.ArrowFunction | undefined
@@ -243,8 +246,9 @@ test("a claimed callback inside another claimed callback keeps its name whatever
   const src = 'register("o", () => { register("i", () => { function leaf() {} }) })\n'
   const claimBoth = (order: "outer-first" | "inner-first") => {
     const root = tree({ "app.js": src })
-    const files = scanProject(root, readProjectConfig(root)).files
-    const bundle = createProgramBundle(root, files)
+    const view = diskView(root)
+    const files = scanProject(view, readProjectConfig(view)).files
+    const bundle = createProgramBundle(view, files)
     const table = collectNodes(bundle, files)
     const arrows: ts.ArrowFunction[] = []
     const visit = (n: ts.Node): void => { if (ts.isArrowFunction(n)) arrows.push(n); ts.forEachChild(n, visit) }

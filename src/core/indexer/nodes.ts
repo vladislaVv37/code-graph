@@ -1,7 +1,8 @@
 import ts from "typescript"
 import { byCode } from "../graph/index.js"
 import type { GraphNode, NodeKind } from "../model.js"
-import { classSignature, functionSignature, isStaticMember, leadingDoc, textHash } from "./describe.js"
+import { classSignature, functionSignature, isStaticMember, leadingDoc } from "./describe.js"
+import { cutRange, hashOwnText, ownText, type Range } from "./ownText.js"
 import type { ProgramBundle } from "./program.js"
 import type { ScannedFile } from "./scan.js"
 
@@ -11,6 +12,11 @@ export interface NodeTable {
   enclosing(node: ts.Node): GraphNode                    // nearest enclosing node; at the top level, the module node
   moduleOf(file: string): GraphNode
   claimAnonymous(fn: ts.FunctionExpression | ts.ArrowFunction, name: string): GraphNode
+  /**
+   * Computes the hashes a claim left open (the claimed node's and its outer node's, `""` until then). Called once
+   * after the last claim: an outer node computed again at every claim would cost the square of the claims in a file.
+   */
+  finishHashes(): void
 }
 
 type AnonymousFunction = ts.ArrowFunction | ts.FunctionExpression
@@ -200,6 +206,7 @@ interface AssignmentTarget {
   name: string            // left side without `exports.`, `module.exports.`, `this.`
   short: string           // last part of name
   isExports: boolean      // `exports.x`, `module.exports.x` or `module.exports`
+  member: boolean         // accessed through an object, including one exported by the module
   isModuleExports: boolean // exactly `module.exports`
 }
 
@@ -211,7 +218,7 @@ function assignmentTarget(left: ts.Expression): AssignmentTarget | undefined {
   let isExports = false
   if (chain[0] === "module" && chain[1] === "exports") {
     isExports = true
-    if (chain.length === 2) return { name: "module.exports", short: "module.exports", isExports, isModuleExports: true }
+    if (chain.length === 2) return { name: "module.exports", short: "module.exports", isExports, isModuleExports: true, member: false }
     parts = chain.slice(2)
   } else if (chain[0] === "exports") {
     isExports = true
@@ -219,7 +226,8 @@ function assignmentTarget(left: ts.Expression): AssignmentTarget | undefined {
   } else if (chain[0] === "this") {
     parts = chain.slice(1)
   }
-  return { name: parts.join("."), short: parts[parts.length - 1], isExports, isModuleExports: false }
+  // Count actual property accesses. exports["a.b"] is a direct export, exports.a.b is a method on a.
+  return { name: parts.join("."), short: parts[parts.length - 1], isExports, isModuleExports: false, member: !isExports || parts.length > 1 }
 }
 
 /** True for the left side of an export assignment: `module.exports`, `module.exports.x`, `exports.x`. */
@@ -238,6 +246,18 @@ export function isExportList(lit: ts.ObjectLiteralExpression): boolean {
   if (ts.isExportAssignment(p)) return true
   if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === top) return isExportsTarget(p.left)
   return ts.isPropertyAssignment(p) && p.initializer === top && ts.isObjectLiteralExpression(p.parent) && isExportList(p.parent)
+}
+
+/**
+ * The module's own export object: `module.exports = { … }`, `export default { … }`, `export = { … }`. Unlike
+ * isExportList, a literal nested in one is not: its functions are still called through that inner object.
+ */
+function isModuleExportObject(lit: ts.ObjectLiteralExpression): boolean {
+  const top = outermost(lit)
+  const p = top.parent
+  if (ts.isExportAssignment(p)) return true
+  return ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === top
+    && (assignmentTarget(p.left)?.isModuleExports ?? false)
 }
 
 /**
@@ -272,6 +292,24 @@ export function moduleSymbolOf(sf: ts.SourceFile, checker: ts.TypeChecker): ts.S
   return checker.getSymbolAtLocation(sf) ?? (sf as ts.SourceFile & { symbol?: ts.Symbol }).symbol
 }
 
+/**
+ * A top-level statement that only links the file to other modules: an import, an `export … from`/`export { … }`, an
+ * `import x = …`, or a variable statement whose every declaration is `require(…)` or a property chain on it. It is
+ * not part of the module's own text, so a file whose import lines alone changed has no changed node.
+ */
+function isLinkStatement(s: ts.Statement): boolean {
+  if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isImportEqualsDeclaration(s)) return true
+  if (!ts.isVariableStatement(s)) return false
+  return s.declarationList.declarations.every((d) => {
+    if (!d.initializer) return false
+    const chain = memberChain(d.initializer)   // also drops parentheses and `as` around the value
+    return chain !== undefined && isRequireCall(chain.root)
+  })
+}
+
+const isLiteralText = (n: ts.Node) => ts.isStringLiteralLike(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n)
+  || ts.isTemplateTail(n) || ts.isRegularExpressionLiteral(n) || ts.isJsxText(n)
+
 const hasDefaultModifier = (n: ts.Node) =>
   ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
 
@@ -280,6 +318,7 @@ interface Entry {
   own: string             // name without the prefix given by the enclosing node
   sf: ts.SourceFile
   rank: number            // position of the file in the ordered file list
+  pos: number             // where the leading trivia begins (the end of the token before); 0 for a module
   start: number
   end: number
   exportKeys: ts.Node[]   // declarations whose export makes this node exported
@@ -296,6 +335,7 @@ interface NodeSpec {
   fn?: ts.SignatureDeclaration
   isStatic?: boolean
   cls?: ts.ClassLikeDeclaration
+  member?: boolean        // a function written as a property of an object (GraphNode.member)
 }
 
 interface LiteralName {
@@ -317,6 +357,8 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
   const fileOf = new Map<ts.SourceFile, { path: string; rank: number }>()
   const taken = new Map<string, Set<string>>()
   const literalNames = new Map<ts.ObjectLiteralExpression, LiteralName | null>()
+  const literalsOf = new Map<string, Range[]>()       // file → ranges of its literals, sorted: ownText leaves them as written
+  const linksOf = new Map<string, Range[]>()          // file → cuts of its link statements (see isLinkStatement)
 
   const uniqueName = (file: string, name: string) => {
     const used = taken.get(file)!
@@ -361,9 +403,10 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       hash: "",
       externalCalls: [],
       dynamicCalls: 0,
+      ...(spec.member ? { member: true as const } : {}),
     }
     const entry: Entry = {
-      node, own: spec.own, sf, rank: file.rank, start, end,
+      node, own: spec.own, sf, rank: file.rank, pos: spec.range.pos, start, end,
       exportKeys: [...spec.keys, ...(spec.exportKeys ?? [])],
       parent: parent && entries.get(parent),
     }
@@ -387,14 +430,14 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
   const addClass = (sf: ts.SourceFile, own: string, range: ts.Node, cls: ts.ClassLikeDeclaration, keys: ts.Node[]) =>
     add(sf, { own, short: own, kind: "class", range, cls, keys: [...keys, cls, ...cls.members.filter(ts.isConstructorDeclaration)] })
 
-  /** Value bound to a name: a function, a class expression, or (where allowed) a wrapper call. */
+  /** Value bound to a name: a function, a class expression, or (where allowed) a wrapper call. `member`: the name is a property of an object. */
   const bindValue = (sf: ts.SourceFile, own: string, short: string, range: ts.Node, keys: ts.Node[],
-    value: ts.Expression, wrapperAllowed: boolean): void => {
-    if (isAnonymousFunction(value)) add(sf, { own, short, kind: "function", range, keys: [...keys, value], fn: value })
+    value: ts.Expression, wrapperAllowed: boolean, member = false): void => {
+    if (isAnonymousFunction(value)) add(sf, { own, short, kind: "function", range, keys: [...keys, value], fn: value, member })
     else if (ts.isClassExpression(value)) addClass(sf, own, range, value, keys)
     else if (wrapperAllowed && ts.isCallExpression(value)) {
       const fn = matchWrapperCall(value, checker)?.fn
-      if (fn) add(sf, { own, short, kind: "function", range, keys: [...keys, fn], fn })
+      if (fn) add(sf, { own, short, kind: "function", range, keys: [...keys, fn], fn, member })
     }
   }
 
@@ -443,7 +486,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     if (!owner) return
     add(sf, {
       own: owner.name ? `${owner.name}.${key}` : key, short: key, kind: "function", range: member,
-      keys: member === fn ? [member] : [member, fn], exportKeys: owner.keys, fn,
+      keys: member === fn ? [member] : [member, fn], exportKeys: owner.keys, fn, member: !isModuleExportObject(lit),
     })
   }
 
@@ -481,7 +524,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       const target = assignmentTarget(n.left)
       if (!target) return
       const range = ts.isExpressionStatement(n.parent) ? n.parent : n
-      bindValue(sf, target.name, target.short, range, [n, n.left], skipOuter(n.right), wrapperBindingValue(n) !== undefined)
+      bindValue(sf, target.name, target.short, range, [n, n.left], skipOuter(n.right), wrapperBindingValue(n) !== undefined, target.member)
     } else if (ts.isExportAssignment(n)) {
       const own = n.isExportEquals ? "module.exports" : "default"
       bindValue(sf, own, own, n, [n], skipOuter(n.expression), wrapperBindingValue(n) !== undefined)
@@ -527,15 +570,17 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     return out
   }
 
+  /** sha1 of the node's own text: without the outermost nested nodes, for a module also without its link statements. */
   const hashOf = (e: Entry): string => {
-    const cuts: [number, number][] = []
+    const text = e.sf.text
+    const cuts: Range[] = e.node.kind === "module" ? [...linksOf.get(e.node.file)!] : []
     let last = -1
     for (const o of entriesOf.get(e.node.file)!) {
       if (o === e || o.node.kind === "module" || o.start < e.start || o.end > e.end || o.start < last) continue
-      cuts.push([o.start, o.end])
+      cuts.push(cutRange(text, o.pos, o.start, o.end, e.start))
       last = o.end
     }
-    return textHash(e.sf.text, e.start, e.end, cuts)
+    return hashOwnText(ownText(text, e.start, e.end, cuts, literalsOf.get(e.node.file)!))
   }
 
   const inFileOrder = (a: Entry, b: Entry) =>
@@ -561,14 +606,19 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     }
     modules.set(file.path, module)
     owners.set(sf, module)
-    const entry: Entry = { node: module, own: module.name, sf, rank, start: 0, end: sf.text.length, exportKeys: [] }
+    const entry: Entry = { node: module, own: module.name, sf, rank, pos: 0, start: 0, end: sf.text.length, exportKeys: [] }
     entries.set(module, entry)
     entriesOf.get(file.path)!.push(entry)
+    linksOf.set(file.path, sf.statements.filter(isLinkStatement).map((s) => cutRange(sf.text, s.pos, s.getStart(sf), s.end, 0)))
+    const literals: Range[] = []
+    literalsOf.set(file.path, literals)
     const visit = (n: ts.Node): void => {
+      if (isLiteralText(n)) literals.push([n.getStart(sf), n.end])
       inspect(sf, n)
       ts.forEachChild(n, visit)
     }
     ts.forEachChild(sf, visit)
+    literals.sort((a, b) => a[0] - b[0])   // ownText looks them up by position
   })
 
   for (const file of ordered) {
@@ -588,6 +638,7 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
 
   const claimed = new Map<ts.Node, GraphNode>()   // claimed function → its node
   const claimedNodes = new Set<GraphNode>()
+  const openHashes = new Set<Entry>()   // entries whose hash a claim left open; see finishHashes
   const claimAnonymous = (fn: AnonymousFunction, name: string): GraphNode => {
     const existing = claimed.get(fn) ?? functions.get(fn)
     if (existing) return existing
@@ -632,9 +683,16 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
       o.node.id = `${file.path}#${o.node.name}`
       o.node.parent = parent.node.id
     }
-    node.hash = hashOf(entry)
-    outer.hash = hashOf(entries.get(outer)!)
+    for (const e of [entry, entries.get(outer)!]) {
+      e.node.hash = ""
+      openHashes.add(e)
+    }
     return node
+  }
+
+  const finishHashes = (): void => {
+    for (const e of openHashes) e.node.hash = hashOf(e)
+    openHashes.clear()
   }
 
   return {
@@ -643,5 +701,6 @@ export function collectNodes(bundle: ProgramBundle, files: ScannedFile[]): NodeT
     enclosing,
     moduleOf,
     claimAnonymous,
+    finishHashes,
   }
 }

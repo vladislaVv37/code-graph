@@ -1,11 +1,16 @@
-import type { EdgeKind, EntryPoint, FileInfo, Graph, GraphEdge, GraphNode, UnresolvedCalls } from "../../../src/core/model.js"
+import type {
+  ChangeReport, EdgeKind, EntryPoint, FileImport, FileInfo, Graph, GraphEdge, GraphNode, PackageImport, UnresolvedCalls,
+} from "../../../src/core/model.js"
 
 export interface GraphSpec {
-  files?: Record<string, { isTest?: boolean }>
+  files?: Record<string, { isTest?: boolean; hash?: string }>
   nodes: string[]                                   // id "<file>#<name>"; kind "module" for "<module>", otherwise "function"
+  node?: Record<string, Partial<GraphNode>>         // overrides by id, applied last
   edges: [from: string, to: string, kind?: EdgeKind, certainty?: "sure" | "unsure"][]
   entryPoints?: { id: string; kind: EntryPoint["kind"]; nodes: string[] }[]   // label = part of id after the first ":", file = file of the first node
   unresolved?: UnresolvedCalls[]
+  imports?: FileImport[]
+  packageImports?: PackageImport[]
 }
 
 const langOf = (path: string): FileInfo["lang"] =>
@@ -26,13 +31,14 @@ export function makeGraph(spec: GraphSpec): Graph {
       id, kind: name === "<module>" ? "module" : "function", name, file,
       startLine: line, endLine: line, exported: false, signature: `${name}()`,
       hash: `h-${id}`, externalCalls: [], dynamicCalls: 0,
+      ...spec.node?.[id],
     })
   }
 
   const paths = new Set<string>(lineCount.keys())
   for (const path of Object.keys(spec.files ?? {})) paths.add(path)
   const files: FileInfo[] = [...paths].map((path) => ({
-    path, lang: langOf(path), lines: lineCount.get(path) ?? 1, hash: `h-${path}`,
+    path, lang: langOf(path), lines: lineCount.get(path) ?? 1, hash: spec.files?.[path]?.hash ?? `h-${path}`,
     isTest: spec.files?.[path]?.isTest ?? false,
   }))
 
@@ -53,7 +59,7 @@ export function makeGraph(spec: GraphSpec): Graph {
   const unsureCount = edges.filter((e) => e.certainty === "unsure").length
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     tool: { name: "codegraph", version: "0.0.0", typescript: "5.9.3" },
     generatedAt: "2026-01-01T00:00:00.000Z",
     root: "/test",
@@ -65,6 +71,20 @@ export function makeGraph(spec: GraphSpec): Graph {
       entryPoints: entryCounts, dynamicCalls: 0, unresolvedMemberCalls: 0,
       unlinkedReferences: 0, unresolvedImports: [], durationMs: 0,
     },
+    analysis: { ignore: [], detectors: [] },
+    skipped: [],
+    imports: spec.imports ?? [],
+    packageImports: spec.packageImports ?? [],
+  }
+}
+
+/** An empty report on the given graph, with the fields a test needs replaced. */
+export function makeReport(graph: Graph, over: Partial<ChangeReport> = {}): ChangeReport {
+  return {
+    schemaVersion: 2, graph: graph.generatedAt,
+    base: { kind: "git", commit: "a".repeat(40), label: "HEAD", subject: "First", why: "uncommitted" },
+    nodes: [], files: [], edges: { added: [], removed: [] }, entryPoints: { added: [], changed: [], removed: [] },
+    affected: null, findings: [], layers: null, warnings: [], ...over,
   }
 }
 

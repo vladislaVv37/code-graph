@@ -1,5 +1,13 @@
 /** Small projects shared by the entry point, search and command line tests; pass them to `tree`. */
 
+export const APP = {
+  "package.json": '{ "type": "module" }',
+  "main.js": 'import { total } from "./total.js"\ntotal(2)\n',
+  "total.js": 'import { tax } from "./tax.js"\nexport function total(n) { return n + tax(n) }\nexport function legacy() { return 0 }\n',
+  "tax.js": "export function tax(n) { return n * 0.2 }\n",
+}
+export const EDIT = { "total.js": 'import { tax } from "./tax.js"\nexport function total(n) { return n + tax(n) + 1 }\nfunction formatTotal(n) { return String(n) }\n' }
+
 const express = (routes: string, handlers: string[]) =>
   `const express = require("express")\nconst app = express()\n${routes}${handlers.map((h) => `function ${h}(req, res) {}\n`).join("")}`
 

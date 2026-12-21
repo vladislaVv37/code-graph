@@ -1,7 +1,21 @@
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
+
+export type BaseInfo =
+  | { kind: "git"; commit: string; label: string; subject: string; why?: "uncommitted" | "branch-point" | "last-commit" }
+      // label: "HEAD", "branch point of main", "a1b2c3d Fix paging"; why: set when the rules picked this commit by default
+  | { kind: "snapshot"; id: string; name: string; savedAt: string }
+  | { kind: "session"; startedAt: string }
+  | { kind: "file"; path: string }
+
+export interface BaseOption { id: string; info: BaseInfo }
+export interface Bases { options: BaseOption[]; default: string | null }     // default: an id among the options, or null: nothing to compare with
+export interface BasesAnswer extends Bases { auto: boolean }      // auto: the screen compares by itself after the first picture
+
+/** sha1 of the empty string: the hash of a node with no text of its own. */
+export const EMPTY_HASH = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
 
 export interface Graph {
-  schemaVersion: 1
+  schemaVersion: 2
   tool: { name: string; version: string; typescript: string }
   generatedAt: string            // ISO 8601
   root: string                   // absolute path of the root at indexing time; not part of identifiers
@@ -11,14 +25,41 @@ export interface Graph {
   entryPoints: EntryPoint[]
   unresolved: UnresolvedCalls[]  // calls that could lead to project functions but produced no link
   stats: IndexStats
+  analysis: { ignore: string[]; detectors: string[] }   // given from outside: the --ignore masks and the names of the detectors that ran
+  skipped: SkippedFile[]         // files the scan found and did not read, by path; stats.skippedFiles is their number
+  imports: FileImport[]          // project imports, including a file importing itself, ordered by from, line, to
+  packageImports: PackageImport[]   // every import of a package or a built-in module, ordered by file, line, package
+}
+
+export interface FileImport {
+  from: string                   // FileInfo.path of the importing file
+  to: string                     // FileInfo.path of the imported file
+  line: number                   // the line of the statement or call
+  // gone after the build: `import type`, `export type … from`, and, unless verbatimModuleSyntax is on,
+  // a declaration whose every name is marked `type`
+  typeOnly?: true
+  lazy?: true                    // every site is a require(…) or import(…) inside a function represented by a graph node
+}
+
+export interface PackageImport {
+  file: string                   // FileInfo.path
+  package: string                // "pg", "@prisma/client", "node:fs"
+  line: number
+  typeOnly?: true
 }
 
 export interface FileInfo {
   path: string                   // path from the root, separator "/"
   lang: "js" | "jsx" | "ts" | "tsx"
   lines: number
-  hash: string                   // sha1 of the content
+  hash: string                   // sha1 of the content with CRLF treated as LF in text files
   isTest: boolean
+  script?: true                  // the file has no import and no export, ES or CommonJS
+}
+
+export interface SkippedFile {
+  path: string                   // path from the root, separator "/"
+  reason: "unsupported" | "minified" | "too-large" | "unreadable"
 }
 
 export type NodeKind = "function" | "method" | "class" | "module"
@@ -34,9 +75,10 @@ export interface GraphNode {
   exported: boolean
   signature: string              // one line: "loadArticle(code, num)"
   doc?: string                   // first sentence of the JSDoc or comment above the declaration
-  hash: string                   // sha1 of the node's text without the text of nested nodes
+  hash: string                   // sha1 of the node's own text: without nested nodes and the comments above them, for a module also without import and export lines; blank lines, the spacing of an empty pair of brackets and a trailing comma do not count
   externalCalls: ExternalCall[]  // calls of packages, Node built-in modules and global functions
   dynamicCalls: number           // calls whose target cannot be determined statically
+  member?: true                  // a function written as a property of an object: called through the object
 }
 
 export interface ExternalCall {
@@ -76,7 +118,7 @@ export interface UnresolvedCalls {
 
 export interface IndexStats {
   files: number
-  skippedFiles: number           // not parsed: .vue, .svelte, too large, read error
+  skippedFiles: number           // not parsed: unsupported (.vue, .svelte), minified, too large, unreadable (Graph.skipped)
   nodes: number
   edges: { sure: number; unsure: number }
   entryPoints: Record<string, number>   // by kind
@@ -142,3 +184,39 @@ export interface NodeSource {
   code: string
   stale: boolean                 // the file on disk changed after indexing
 }
+
+export interface ChangeReport {
+  schemaVersion: 2
+  base: BaseInfo | null
+  graph: string                              // Graph.generatedAt of the current graph
+  nodes: NodeChange[]
+  files: FileChange[]
+  edges: { added: GraphEdge[]; removed: RemovedEdge[] }
+  entryPoints: { added: string[]; changed: string[]; removed: EntryPoint[] }
+  affected: BlastRadius["summary"] | null
+  findings: Finding[]
+  layers: { name: string; files: number }[] | null
+  warnings: string[]
+}
+export interface NodeChange {
+  status: "added" | "changed" | "rewired" | "moved" | "removed"
+  id: string                                 // in the current graph; for removed, in the earlier one
+  before?: string                            // the earlier id, when it is another one
+  node?: Pick<GraphNode, "kind" | "name" | "file" | "startLine" | "endLine" | "signature" | "doc">   // the earlier node: for removed and for changed
+}
+export interface FileChange {
+  status: "added" | "changed" | "moved" | "removed" | "unread" | "read"
+  path: string
+  before?: string
+  reason?: SkippedFile["reason"]
+  imports?: { added: string[]; removed: string[] }
+}
+export interface RemovedEdge extends GraphEdge { fromGone?: true; toGone?: true }
+export type FindingState = "new" | "old" | "now"
+export type Finding =
+  | { kind: "cycle"; state: FindingState; files: string[]; links: FileImport[]; newLinks: FileImport[] }
+  | { kind: "no-callers"; state: FindingState; node: string; certainty: "sure" | "unsure"; reason: "local" | "exported" | "global" | "name-only" | "only-tests" }
+  | { kind: "unimported-file"; state: FindingState; file: string }
+  | { kind: "layer"; state: FindingState; fromLayer: string; toLayer: string; from: string; to?: string; package?: string;
+      lines: number[]; edges: { from: string; to: string; line: number }[] }
+  | { kind: "missing-import"; state: FindingState; file: string; specifier: string }

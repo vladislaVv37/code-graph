@@ -1,9 +1,11 @@
+import type { Mismatch } from "../core/changes/mismatch.js"
 import type { Messages } from "./index.js"
 import { plural } from "./plural.js"
 
 const rules = new Intl.PluralRules("en")
 const p = (n: number, one: string, other: string) =>
   plural(rules, n, { one, other })
+const lineRange = (a: number, b: number) => a === b ? `line ${a} (1 line)` : `lines ${a}–${b} (${b - a + 1} lines)`
 
 export const en: Messages = {
   affected(entryPoints, functions, unsureFunctions) {
@@ -30,13 +32,109 @@ export const en: Messages = {
   usage: [
     "Usage:",
     "  codegraph [dir]                                same as serve",
-    "  codegraph serve [dir] [--no-open] [--port n]   start the server and open the browser",
+    "  codegraph serve [dir] [--no-open] [--port n] [--no-changes]   start the server and open the browser",
     "  codegraph blast <query> [dir] [--json] [--no-unsure]",
     "  codegraph index [dir] [--json] [--out file]",
+    "  codegraph diff [dir] [--base <revision | snapshot | file.json>] [--all] [--json]",
+    "  codegraph snapshot [dir] [--name <name>] | --list | --delete <name> | --delete-all",
     "Common flags: --ignore <glob> (repeatable)",
   ].join("\n"),
   badArguments: (detail) => `Invalid arguments: ${detail}`,
   missingQuery: "No query given for blast",
+  server: {
+    noEarlierCode: "This earlier state keeps the graph, not the code: the code of an earlier state is shown only for a git commit.",
+    badBase: "Choose a commit, a snapshot or the start of this session.",
+    badSnapshot: "Send a JSON object of at most 1 KiB with an optional snapshot name.",
+    notFound: "Not found",
+    forbidden: "Forbidden",
+    wrongMethod: "Method not allowed",
+    missingId: "Missing id",
+    unknownNode: id => `Unknown node: ${id}`,
+  },
+  layers: {
+    list: 'codegraph.config.json: "layers" must be a list of layers.',
+    missingName: position => `codegraph.config.json: layer ${position} has no "name".`,
+    duplicate: name => `codegraph.config.json: two layers are named "${name}".`,
+    strings: (name, field) => `codegraph.config.json: "${field}" of layer "${name}" must be a list of strings.`,
+    empty: name => `codegraph.config.json: layer "${name}" has neither "files" nor "packages".`,
+    unknown: (name, other) => `codegraph.config.json: layer "${name}" names an unknown layer "${other}" in "mayUse".`,
+  },
+  changes: {
+    affected: (entries, functions, tests) =>
+      `Affected: ${entries} ${p(entries, "entry point", "entry points")} and ${functions} ${p(functions, "function", "functions")}`
+      + (tests ? ` (${tests} ${p(tests, "test", "tests")})` : ""),
+    nothingToCompare: (inGit, hasWarning) => hasWarning ? "No earlier state is available for comparison."
+      : inGit ? "Nothing to compare with: the only commit has no parent and the working tree is clean."
+      : "Nothing to compare with: this folder is not in a git repository and has no snapshot.",
+    noCommit: "No commit is available in this git repository.",
+    noLayerRules: 'Layer rules: none. Add "layers" to codegraph.config.json to check them (README, Configuration).',
+    layerCount: n => `Layer rules: ${n} ${p(n, "layer", "layers")} from codegraph.config.json`,
+    warning: text => `Warning: ${text}`,
+    was: place => `was ${place}`,
+    wasLine: line => `was line ${line}`,
+    snapshotNotUsed: reason => `The newest snapshot was not used: ${reason}`,
+    since: what => `Since ${what}`,
+    uncommitted: ", uncommitted changes",
+    lastCommit: ": clean working tree, showing the last commit",
+    theBranch: label => `the ${label}`,
+    snapshot: name => `the snapshot ${name}`,
+    snapshotPick: name => `snapshot ${name}`,
+    saved: time => `saved ${time}`,
+    session: "the start of the session",
+    sessionPick: "start of the session",
+    graphFile: path => `the graph file ${path}`,
+    module: file => `top-level code of ${file}`,
+    finding: {
+      cycle: "Import cycle", layer: "Layer rule broken", "missing-import": "Import of a missing file",
+      "unimported-file": "New file, nothing imports it",
+    },
+    noCallers: {
+      local: "No callers found", exported: "Exported, no callers in this project", global: "Global function, no callers found",
+      "name-only": "Possibly called by name", "only-tests": "Only tests call it",
+    },
+    imports: (from, to) => `${from} imports ${to}`,
+    importsPackage: (from, name) => `${from} imports the package ${name}`,
+    calls: (from, to) => `${from} calls ${to}`,
+    status: { added: "Added", changed: "Changed", rewired: "Calls changed", moved: "Moved", removed: "Removed" },
+    fileStatus: { added: "added", changed: "changed", moved: "moved", removed: "removed", unread: "no longer read", read: "read again" },
+    noChange: "No function changed",
+    files: detail => `Files: ${detail}`,
+    entries: "Entry points",
+    findings: (n, hasBase) => `Findings (${n}${hasBase ? " new" : ""})`,
+    newImport: where => `new import: ${where}`,
+    possiblyUnused: n => `Possibly unused (${n})`,
+    listAll: "--all lists them",
+    more: n => `… and ${n} more (--all lists them)`,
+    already: "Already there before",
+    oldCount: (kind, n) => `${n} ${({
+      cycle: p(n, "import cycle", "import cycles"), layer: p(n, "broken layer rule", "broken layer rules"),
+      "no-callers": p(n, "function without callers", "functions without callers"),
+      "missing-import": p(n, "import of a missing file", "imports of missing files"),
+      "unimported-file": p(n, "file with no imports into it", "files with no imports into them"),
+    })[kind]}`,
+    saveHint: "Save a snapshot now (codegraph snapshot) and run codegraph diff after the next change.",
+    savedSnapshot: name => `Saved snapshot ${name}`,
+    keptIn: folder => `Snapshots of this project, kept in ${folder}`,
+    noneKept: folder => `No snapshots of this project yet. They are kept in ${folder}`,
+    deletedSnapshot: name => `Deleted snapshot ${name}`,
+    noSnapshot: name => `No snapshot named ${name}.`,
+    deletedCount: n => `Deleted ${n} ${p(n, "snapshot", "snapshots")}`,
+    badName: "A snapshot name may hold letters, digits, dots, dashes and underscores, 40 at most.",
+    taken: name => `A snapshot named ${name} already exists. Delete it first (codegraph snapshot --delete ${name}) or pick another name.`,
+    unreadable: name => `Cannot read or write snapshot: ${name}.`,
+    branchPoint: name => `branch point of ${name}`,
+    baseNotFound: (base: string) => `No such earlier state: ${base}. Name a git revision, a snapshot or a graph file.`,
+    notComparable: (what: Mismatch["what"], earlier: string, current: string) => ({
+      schema: `That graph has schema ${earlier}; this version writes schema ${current}. Make a new snapshot.`,
+      tool: `That graph was made by codegraph ${earlier}; this is codegraph ${current}. Two versions give different graphs for the same code. Make a new snapshot.`,
+      typescript: `That graph was made with TypeScript ${earlier}; this is TypeScript ${current}. Make a new snapshot.`,
+      ignore: `That graph was made with --ignore ${earlier || "(none)"}; this run uses ${current || "(none)"}. Use the same masks.`,
+      detectors: `That graph was made with other entry point detectors (${earlier}); this run uses ${current}.`,
+    }[what]),
+    warnSettings: (files: string) => `The settings differ between the two states (${files}): the set of files and the entry points may differ for that reason.`,
+    warnOutside: (files: string) => `Files outside the project folder differ between the two states and were read: ${files}.`,
+    warnMissing: (files: string) => `The earlier content of ${files} is not in the repository (a partial clone); these files count as absent.`,
+  },
   stat: {
     files: "Files",
     nodes: "Nodes",
@@ -51,6 +149,60 @@ export const en: Messages = {
     time: "Time, ms",
   },
   ui: {
+    compare: "Compare",
+    comparing: "Comparing…",
+    compareAgain: "Compare again",
+    compareWith: "Compare with",
+    defaultBase: "Default",
+    changesCount: n => `Changes ${n}`,
+    findingsCount: n => `Findings ${n}`,
+    changeSummary(since, counts, findings) {
+      const { added, changed, rewired, moved, removed } = counts
+      const parts = [
+        added && `${added} added`, changed && `${changed} changed`, rewired && `${rewired} calls changed`,
+        moved && `${moved} moved`, removed && `${removed} removed`,
+      ].filter(Boolean)
+      if (!parts.length) parts.push("no function changed")
+      if (findings) parts.push(`${findings} ${p(findings, "finding", "findings")}`)
+      return `${since}: ${parts.join(" · ")}`
+    },
+    currentFindings: n => (n ? `${n} ${p(n, "finding", "findings")} in the current state. ` : "")
+      + "Save a snapshot now; after the next change Refresh shows what changed.",
+    saveSnapshot: "Save snapshot",
+    snapshotSaved: name => `Saved snapshot ${name}. It is in the list next to the Changes button.`,
+    snapshotFailed: detail => `The snapshot was not saved: ${detail}`,
+    compareFailed: detail => `The comparison failed: ${detail}`,
+    graphChanged: "The graph changed again during the comparison. Press Refresh to try again.",
+    basesFailed: detail => `Could not list earlier states: ${detail}`,
+    changes: "Changes",
+    moreChanges: n => `${n} more changes`,
+    noChangesSince: base => `No function was added or changed since ${base}.`,
+    changesHidden: "The changes are in hidden test files. Turn off Hide tests to see them.",
+    changeSign: { added: "+", changed: "~", rewired: "~", moved: "→", removed: "−", alert: "!", noCallers: "∅" },
+    markTitle: (added, changed, alert) => [
+      added && `${added} added`, changed && `${changed} changed`, alert && "takes part in a new finding",
+    ].filter(Boolean).join(", "),
+    possiblyUnused: "Possibly unused",
+    moreChangesButton: "Hidden changes",
+    cycleLink: "Import cycle",
+    addedLink: "Added link",
+    sectionTitle: (title, n) => `${title} (${n})`,
+    tabCode: "Code", tabChanges: "What changed", callsAdded: "Calls added", callsRemoved: "Calls removed", calledBy: "Called by",
+    movedFrom: (where: string) => `Moved from ${where}`,
+    noLines: {
+      snapshot: "Line-by-line comparison needs a git commit. This base is a snapshot: it keeps the graph, not the code.",
+      session: "Line-by-line comparison needs a git commit. This base is the start of the session: it keeps the graph, not the code.",
+      file: "Line-by-line comparison needs a git commit. This base is a graph file: it keeps the graph, not the code.",
+      tooLong: "This function is longer than 1,500 lines in one of the two states, so its lines are not compared.",
+      failed: (error: string) => `The earlier code could not be read: ${error}`,
+    },
+    pickCommit: "Pick a commit next to the Changes button to compare the lines.",        // added to the first three when the folder is in git
+    signatureWas: "Signature before", signatureNow: "Signature now", docWas: "Description before", docNow: "Description now",
+    noDoc: "No description",
+    linesWere: (a, b, c, d) => `was ${lineRange(a, b)}, now ${lineRange(c, d)}`,
+    bodyOnly: "The body changed. The signature, the description and the calls are the same.",
+    removedNoCode: "The code of a removed function is shown only when you compare with a git commit.",
+    removedFrom: (file: string, a: number, b: number) => `was in ${file}, lines ${a}–${b}`,
     search: "Search: function, file, /api/users",
     overview: "Overview",
     beamOf: (name) => `beam of ${name}`,
@@ -66,6 +218,7 @@ export const en: Messages = {
     moreAbove: (n) => `${n} more above`,
     moreBelow: (n) => `${n} more below`,
     moreFunctions: (n) => `${n} more ${p(n, "function", "functions")}`,
+    moreButtons: "Hidden nodes of the beam",
     affectedInFile: (n) => `in beam: ${n}`,
     dynamicCalls: (n) => `Calls whose target cannot be determined: ${n}`,
     nodesOnCanvas: (n) => `Nodes on canvas: ${n}`,
@@ -88,6 +241,7 @@ export const en: Messages = {
     loadingCode: "Loading the code…",
     codeFailed: (detail) => `Could not load the code: ${detail}. Check that codegraph serve is still running, then press Refresh.`,
     refreshFailed: (detail) => `Could not index the project again: ${detail}. The graph on the screen is the one from before.`,
+    selectionLost: "Several functions share this name, and the one you had picked cannot be told apart after the refresh. Pick it again.",
     healthSummary: (n) => (n === 0 ? "Index health: no warnings" : `Index health: ${n} ${p(n, "warning", "warnings")}`),
     unsureOnly: "Linked only through unsure links",
     callCount: (n) => `${n} ${p(n, "call", "calls")}`,

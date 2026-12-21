@@ -1,36 +1,39 @@
 // Canvas state and the model the canvas draws. A plain module: no React and no DOM, so the tests load it in Node.
+import type { NodePairing } from "../../src/core/changes/pair.js"
 import { blastRadius } from "../../src/core/graph/blast.js"
 import { fileView } from "../../src/core/graph/fileView.js"
 import { byCode, type GraphIndex } from "../../src/core/graph/index.js"
-import type { BlastNode, BlastRadius, EntryPoint, GraphEdge, GraphNode, NodeKind, SearchHit } from "../../src/core/model.js"
+import type { BlastNode, BlastRadius, ChangeReport, EntryPoint, GraphEdge, GraphNode, NodeKind, SearchHit } from "../../src/core/model.js"
 import { messages as m } from "../../src/i18n/index.js"
+import { marksOf, type FileMark, type Marks, type NodeMark } from "./changes/marks.js"
 
 /** How many nodes the tool lays out on the canvas by itself. */
 export const CANVAS_BUDGET = 40
 
 export interface CanvasState {
-  view: "overview" | "beam"
+  view: "overview" | "beam" | "changes"
   beamTargets: string[]          // ids of graph nodes; used in the view "beam"
   selection: string[]            // ids of selected graph nodes; a click on a file selects all its nodes
   expandedFiles: string[]
   expandedFolders: string[]
   includeUnsure: boolean
   hideTests: boolean
-  extraUp: number                // how many extra layers are open above and below in the beam
+  extraUp: number                // clicks on "more above" and "more below" in the beam: each draws `budget` more nodes
   extraDown: number
+  extraChanges: number
 }
 
 export const initialState: CanvasState = {
   view: "overview", beamTargets: [], selection: [], expandedFiles: [], expandedFolders: [],
-  includeUnsure: true, hideTests: false, extraUp: 0, extraDown: 0,
+  includeUnsure: true, hideTests: false, extraUp: 0, extraDown: 0, extraChanges: 0,
 }
 
 export type Action =
   | { type: "select"; ids: string[] } | { type: "clear" }
   | { type: "toggleFile"; path: string } | { type: "toggleFolder"; path: string }
-  | { type: "showBeam"; targets: string[] } | { type: "overview" }
+  | { type: "showBeam"; targets: string[] } | { type: "overview" } | { type: "changes" }
   | { type: "setIncludeUnsure"; value: boolean } | { type: "setHideTests"; value: boolean }
-  | { type: "more"; direction: "up" | "down" } | { type: "collapseAll"; folders?: string[] }
+  | { type: "more"; direction: "up" | "down" | "changes" } | { type: "collapseAll"; folders?: string[] }
 
 const toggle = (list: string[], item: string) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item])
 
@@ -41,24 +44,29 @@ export function reduce(state: CanvasState, action: Action): CanvasState {
     case "toggleFile": return { ...state, expandedFiles: toggle(state.expandedFiles, action.path) }
     case "toggleFolder": return { ...state, expandedFolders: toggle(state.expandedFolders, action.path) }
     case "showBeam":
-      return { ...state, view: "beam", beamTargets: action.targets, selection: action.targets, extraUp: 0, extraDown: 0 }
-    case "overview": return { ...state, view: "overview", beamTargets: [], selection: [], extraUp: 0, extraDown: 0 }
+      return { ...state, view: "beam", beamTargets: action.targets, selection: action.targets, extraUp: 0, extraDown: 0, extraChanges: 0 }
+    case "changes":
+    case "overview": return { ...state, view: action.type, beamTargets: [], selection: [], extraUp: 0, extraDown: 0, extraChanges: 0 }
     case "setIncludeUnsure": return { ...state, includeUnsure: action.value }
     case "setHideTests": return { ...state, hideTests: action.value }
     case "more":
+      if (action.direction === "changes") return { ...state, extraChanges: state.extraChanges + 1 }
       return action.direction === "up" ? { ...state, extraUp: state.extraUp + 1 } : { ...state, extraDown: state.extraDown + 1 }
     // back to what the tool shows by itself: the folders it opens on its own (initialFolders) stay open
-    case "collapseAll": return { ...state, expandedFiles: [], expandedFolders: action.folders ?? [], extraUp: 0, extraDown: 0 }
+    case "collapseAll": return { ...state, expandedFiles: [], expandedFolders: action.folders ?? [], extraUp: 0, extraDown: 0, extraChanges: 0 }
   }
 }
 
 export type CanvasNode =
-  | { id: string; type: "folder"; label: string; parent?: string; expanded: boolean; files: number; dim: boolean; affected: number }
-  | { id: string; type: "file"; label: string; parent?: string; expanded: boolean; functions: number; entryPoints: number; isTest: boolean; dim: boolean; affected: number }
-  | { id: string; type: "function"; label: string; parent: string; kind: NodeKind; isTest: boolean; dynamicCalls: number; isTarget: boolean; dim: boolean }
+  | { id: string; type: "folder"; label: string; parent?: string; expanded: boolean; files: number; dim: boolean; affected: number; mark?: FileMark }
+  | { id: string; type: "file"; label: string; parent?: string; expanded: boolean; functions: number; entryPoints: number; isTest: boolean; dim: boolean; affected: number; mark?: FileMark }
+  | { id: string; type: "function"; label: string; parent: string; kind: NodeKind; isTest: boolean; dynamicCalls: number; isTarget: boolean; dim: boolean; mark?: NodeMark }
   | { id: string; type: "entry"; label: string; kind: EntryPoint["kind"]; dim: boolean }
-  | { id: string; type: "more"; label: string; parent?: string; direction: "up" | "down" | "file"; count: number }
-export interface CanvasEdge { id: string; source: string; target: string; unsure: boolean; count: number; dim: boolean }
+  | { id: string; type: "more"; label: string; parent?: string; direction: "up" | "down" | "file" | "changes"; count: number }
+export interface CanvasEdge {
+  id: string; source: string; target: string; unsure: boolean; count: number; dim: boolean
+  mark?: "alert" | "added"; overlay?: true
+}
 export interface CanvasModel { nodes: CanvasNode[]; edges: CanvasEdge[]; radius: BlastRadius | null; totalNodes: number }
 
 type FileRow = ReturnType<typeof fileView>["files"][number]
@@ -199,7 +207,7 @@ export function selectionLabel(index: GraphIndex, ids: string[], hideTests: bool
 
 /**
  * What a click on a canvas node does: select what the node stands for (an entry point stands for its nodes). A "more"
- * node of the beam opens the next layer on its side; one inside a file stands for nothing. With `hideTests` a folder
+ * node of the beam draws the next nodes on its side; one inside a file stands for nothing. With `hideTests` a folder
  * stands for the files the canvas shows (a file is not affected: a test file is not on it).
  */
 export function clickAction(index: GraphIndex, node: CanvasNode, hideTests: boolean = false): Action | null {
@@ -215,12 +223,10 @@ export function clickAction(index: GraphIndex, node: CanvasNode, hideTests: bool
   }
 }
 
-/**
- * What a double click on a canvas node does: a file or a folder opens or closes. The frames of the beam do not close:
- * the beam is the functions inside their files, and closing one would change the files opened in the overview.
- */
+/** A file or folder opens or closes only in the overview. The other views always show functions in file frames. */
 export function doubleClickAction(node: CanvasNode, view: CanvasState["view"] = "overview"): Action | null {
-  if (node.type === "file") return view === "beam" ? null : { type: "toggleFile", path: pathOfNode(node.id) }
+  if (view !== "overview") return null
+  if (node.type === "file") return { type: "toggleFile", path: pathOfNode(node.id) }
   if (node.type === "folder") return { type: "toggleFolder", path: pathOfNode(node.id) }
   return null
 }
@@ -314,6 +320,15 @@ function edgeMerger(dimmed: Set<string>) {
         merged.set(id, { id, source, target, unsure, count, dim: dimmed.has(source) || dimmed.has(target) })
       }
     },
+    // An import cycle marks a real edge once, or gets its own curve outside the layout. It adds no calls.
+    alert(source: string, target: string) {
+      if (source === target) return
+      const id = `${source}->${target}`
+      const edge = merged.get(id)
+      if (edge) edge.mark = "alert"
+      else merged.set(id, { id, source, target, unsure: false, count: 1, dim: dimmed.has(source) || dimmed.has(target),
+        mark: "alert", overlay: true })
+    },
     result: () => [...merged.values()].sort((a, b) => byCode(a.source, b.source) || byCode(a.target, b.target)),
   }
 }
@@ -329,7 +344,7 @@ function edgeMerger(dimmed: Set<string>) {
  * link goes to the most detailed end that is on the canvas: the function, otherwise its file, otherwise the folder that
  * holds the file. The expanded files do not count against the budget.
  */
-function buildOverview(index: GraphIndex, state: CanvasState, budget: number): CanvasModel {
+function buildOverview(index: GraphIndex, state: CanvasState, budget: number, marks?: Marks): CanvasModel {
   const data = dataOf(index)
   const { files, paths: kept, tree } = state.hideTests ? (data.withoutTests ??= fileSet(data.view.files.filter((f) => !f.isTest))) : data.all
 
@@ -446,6 +461,10 @@ function buildOverview(index: GraphIndex, state: CanvasState, budget: number): C
     }
   }
 
+  for (const link of marks?.alertLinks ?? []) {
+    const from = visibleEnd.get(link.from), to = visibleEnd.get(link.to)
+    if (from && to) edges.alert(from, to)
+  }
   return { nodes, edges: edges.result(), radius, totalNodes: nodes.length }
 }
 
@@ -458,12 +477,13 @@ function buildOverview(index: GraphIndex, state: CanvasState, budget: number): C
  *
  * With more functions than `budget`, the targets come first (always, all of them), then the nodes of the beam nearest
  * to them, one above and one below by turns, above first. What is left stands for a "more above" and a "more below"
- * node, and each unit of `extraUp` and `extraDown` adds the next layer on its side on top of the budget. A "more" node
- * never stands for a single node: after the layers opened by hand, a side (above first, then below) that has exactly one
- * node still hidden draws it, and a node on both sides is drawn once. With the tests hidden the nodes of test files are
- * left out before the budget is applied (the targets stay). An entry point is drawn when it has a node on the canvas.
- * An edge from a hidden node above goes from the "more above" node, an edge to a hidden node below goes to the "more
- * below" node; any other edge with a hidden end is not drawn.
+ * node, and each unit of `extraUp` and `extraDown` adds the next `budget` hidden nodes of its side on top of the budget,
+ * in the order the radius lists them (the nearest first). A "more" node never stands for a single node: after the nodes
+ * opened by hand, a side (above first, then below) that has exactly one node still hidden draws it, and a node on both
+ * sides is drawn once. With the tests hidden the nodes of test files are left out before the budget is applied (the
+ * targets stay). An entry point is drawn when it has a node on the canvas. An edge from a hidden node above goes from
+ * the "more above" node, an edge to a hidden node below goes to the "more below" node; any other edge with a hidden
+ * end is not drawn.
  */
 function buildBeam(index: GraphIndex, state: CanvasState, budget: number): CanvasModel {
   const data = dataOf(index)
@@ -481,12 +501,9 @@ function buildBeam(index: GraphIndex, state: CanvasState, budget: number): Canva
     if (fromAbove && nextAbove < above.length) shown.add(above[nextAbove++].id)
     else if (!fromAbove && nextBelow < below.length) shown.add(below[nextBelow++].id)
   }
-  const grow = (side: BlastNode[], layers: number) => {      // the nearest layer that is still hidden, `layers` times
-    const hidden = side.filter((n) => !shown.has(n.id))
-    for (let at = 0, layer = 0; layer < layers && at < hidden.length; layer++) {
-      const distance = hidden[at].distance
-      while (at < hidden.length && hidden[at].distance === distance) shown.add(hidden[at++].id)
-    }
+  // A whole layer of a wide project is hundreds of nodes, which is no picture: a click draws the next `budget` of them
+  const grow = (side: BlastNode[], pages: number) => {
+    for (const node of side.filter((n) => !shown.has(n.id)).slice(0, pages * budget)) shown.add(node.id)
   }
   grow(above, state.extraUp)
   grow(below, state.extraDown)
@@ -514,8 +531,37 @@ function buildBeam(index: GraphIndex, state: CanvasState, budget: number): Canva
   if (hiddenAbove.size > 0) {
     nodes.push({ id: MORE_UP, type: "more", label: m.ui.moreAbove(hiddenAbove.size), direction: "up", count: hiddenAbove.size })
   }
+  addFrames(index, shown, lit, lit.radius ? lit.targets : beam.targets, nodes, dimmed)
+  if (hiddenBelow.size > 0) {
+    nodes.push({ id: MORE_DOWN, type: "more", label: m.ui.moreBelow(hiddenBelow.size), direction: "down", count: hiddenBelow.size })
+  }
+
+  // The edges
+  const edges = edgeMerger(dimmed)
+  for (const edge of beamEdges) {
+    const unsure = edge.certainty === "unsure"
+    if (shown.has(edge.from) && shown.has(edge.to)) edges.add(edge.from, edge.to, 1, unsure)
+    else if (hiddenAbove.has(edge.from) && shown.has(edge.to)) edges.add(MORE_UP, edge.to, 1, unsure)
+    else if (shown.has(edge.from) && hiddenBelow.has(edge.to)) edges.add(edge.from, MORE_DOWN, 1, unsure)
+  }
+  for (const entry of entries) for (const id of entry.nodes) edges.add(entry.id, id, 1, false)
+
+  return { nodes, edges: edges.result(), radius: lit.radius, totalNodes: nodes.length }
+}
+
+/**
+ * Whether the full beam can be shown for these targets (the selection of a radius, or the nodes of an entry point
+ * picked in the search): the targets, which are always drawn, fit the budget. A folder in a big project selects
+ * thousands of nodes; the beam of all of them would not be a picture.
+ */
+export function beamFits(radius: Pick<BlastRadius, "targets">, budget: number = CANVAS_BUDGET): boolean {
+  return radius.targets.length <= budget
+}
+
+/** The beam and the changes view have the same frames, selection and shadow. */
+function addFrames(index: GraphIndex, shown: Set<string>, lit: Lit, marked: Set<string>, nodes: CanvasNode[], dimmed: Set<string>) {
+  const data = dataOf(index)
   const inFile = countByFile(index, lit.beam)
-  const marked = lit.radius ? lit.targets : beam.targets      // the mark follows the selection; without a radius the beam's targets keep it
   const shownIn = new Map<string, string[]>()                 // file path -> ids of its functions on the canvas
   for (const id of shown) {
     const path = index.nodeById.get(id)!.file
@@ -543,35 +589,58 @@ function buildBeam(index: GraphIndex, state: CanvasState, budget: number): Canva
       if (dim) dimmed.add(id)
     }
   }
-  if (hiddenBelow.size > 0) {
-    nodes.push({ id: MORE_DOWN, type: "more", label: m.ui.moreBelow(hiddenBelow.size), direction: "down", count: hiddenBelow.size })
-  }
-
-  // The edges
-  const edges = edgeMerger(dimmed)
-  for (const edge of beamEdges) {
-    const unsure = edge.certainty === "unsure"
-    if (shown.has(edge.from) && shown.has(edge.to)) edges.add(edge.from, edge.to, 1, unsure)
-    else if (hiddenAbove.has(edge.from) && shown.has(edge.to)) edges.add(MORE_UP, edge.to, 1, unsure)
-    else if (shown.has(edge.from) && hiddenBelow.has(edge.to)) edges.add(edge.from, MORE_DOWN, 1, unsure)
-  }
-  for (const entry of entries) for (const id of entry.nodes) edges.add(entry.id, id, 1, false)
-
-  return { nodes, edges: edges.result(), radius: lit.radius, totalNodes: nodes.length }
 }
 
-/**
- * Whether the full beam can be shown for these targets (the selection of a radius, or the nodes of an entry point
- * picked in the search): the targets, which are always drawn, fit the budget. A folder in a big project selects
- * thousands of nodes; the beam of all of them would not be a picture.
- */
-export function beamFits(radius: Pick<BlastRadius, "targets">, budget: number = CANVAS_BUDGET): boolean {
-  return radius.targets.length <= budget
+function buildChanges(index: GraphIndex, state: CanvasState, budget: number, marks: Marks): CanvasModel {
+  const order = state.hideTests ? marks.order.filter(id => !index.fileByPath.get(index.nodeById.get(id)!.file)?.isTest) : marks.order
+  const limit = budget * (1 + state.extraChanges)
+  const shown = new Set(order.slice(0, order.length === limit + 1 ? order.length : limit))
+  const lit = radiusOf(index, state.selection, state.includeUnsure)
+  const nodes: CanvasNode[] = []
+  const dimmed = new Set<string>()
+  addFrames(index, shown, lit, lit.targets, nodes, dimmed)
+  const count = order.length - shown.size
+  if (count) nodes.push({ id: "more:changes", type: "more", direction: "changes", count, label: m.ui.moreChanges(count) })
+  const links = edgeMerger(dimmed)
+  for (const id of shown) {
+    for (const edge of index.outEdges.get(id) ?? []) {
+      if (shown.has(edge.to)) links.add(id, edge.to, 1, edge.certainty === "unsure")
+    }
+  }
+  const edges = links.result()
+  for (const edge of edges) if (marks.addedEdges.has(edge.id)) edge.mark = "added"
+  return { nodes, edges, radius: lit.radius, totalNodes: nodes.length }
 }
 
-/** The model of the canvas: the overview or, in the view "beam", the full beam of the targets (see the two builders). */
-export function buildCanvas(index: GraphIndex, state: CanvasState, budget: number = CANVAS_BUDGET): CanvasModel {
-  return state.view === "beam" ? buildBeam(index, state, budget) : buildOverview(index, state, budget)
+function markNodes(nodes: CanvasNode[], marks: Marks, index: GraphIndex, hideTests: boolean) {
+  const folders = new Map<string, Extract<CanvasNode, { type: "folder" }>>()
+  for (const node of nodes) {
+    if (node.type === "function") node.mark = marks.nodes.get(node.id)
+    if (node.type === "file") node.mark = marks.files.get(pathOfNode(node.id))
+    if (node.type === "folder") folders.set(pathOfNode(node.id), node)
+  }
+  if (!folders.size) return
+  for (const [file, mark] of marks.files) {
+    if (hideTests && index.fileByPath.get(file)?.isTest) continue
+    for (let path = folderOf(file); path; path = folderOf(path)) {
+      const folder = folders.get(path)
+      if (!folder) continue
+      const sum = folder.mark ??= { added: 0, changed: 0, alert: false }
+      sum.added += mark.added
+      sum.changed += mark.changed
+      sum.alert ||= mark.alert
+    }
+  }
+}
+
+/** Marks decorate fresh canvas nodes. No view changes the report, index or layout of another. */
+export function buildCanvas(index: GraphIndex, state: CanvasState, budget = CANVAS_BUDGET, report?: ChangeReport | null): CanvasModel {
+  if (state.view === "changes" && !report?.base) return { nodes: [], edges: [], radius: null, totalNodes: 0 }
+  const marks = report ? marksOf(report, index) : undefined
+  const model = state.view === "beam" ? buildBeam(index, state, budget)
+    : state.view === "changes" ? buildChanges(index, state, budget, marks!) : buildOverview(index, state, budget, marks)
+  if (marks) markNodes(model.nodes, marks, index, state.hideTests)
+  return model
 }
 
 /** How many nodes the overview opens folders up to by itself. */
@@ -605,23 +674,35 @@ export function initialFolders(index: GraphIndex, budget: number = CANVAS_BUDGET
   }
 }
 
+export interface Carried { state: CanvasState; lost: number }
+
 /**
- * The state after a new indexing: what the new graph no longer has leaves it. A file stays expanded when the graph
- * has that file, a folder when the graph has a file under it, a node stays selected or a target of the beam when the
- * graph has that node. A beam whose targets are all gone goes back to the overview.
+ * The state after a new indexing. A selected node, a target of the beam: with an unambiguous pair it becomes the
+ * paired id; with an ambiguous pair it is dropped and counted in `lost`; without a pair it is dropped silently. An
+ * expanded file follows `pairing.files`; a folder stays when the new graph has a file under it. A beam whose targets
+ * are all gone goes back to the overview.
+ *
+ * An id is not a function: two same-named methods that swap places exchange their ids, so the state follows the
+ * pairing of the two graphs. A node that is both selected and a target of the beam counts once in `lost`.
  */
-export function keepExisting(state: CanvasState, index: GraphIndex): CanvasState {
+export function carryOver(state: CanvasState, pairing: NodePairing, index: GraphIndex): Carried {
   const data = dataOf(index)
-  const known = (id: string) => index.nodeById.has(id)
-  const beamTargets = state.beamTargets.filter(known)
-  const kept: CanvasState = {
+  const lost = new Set<string>()        // ids of the earlier graph whose pair was made by order alone
+  const follow = (ids: string[]) => ids.flatMap((id) => {
+    const pair = pairing.after(id)
+    if (pair?.ambiguous) { lost.add(id); return [] }
+    return pair ? [pair.after] : []
+  })
+  const beamTargets = follow(state.beamTargets)
+  const carried: CanvasState = {
     ...state,
-    selection: state.selection.filter(known),
+    selection: follow(state.selection),
     beamTargets,
-    expandedFiles: state.expandedFiles.filter((path) => index.fileByPath.has(path)),
+    expandedFiles: state.expandedFiles.flatMap((path) => pairing.files.get(path) ?? []),
     expandedFolders: state.expandedFolders.filter((path) => path !== "" && data.folders.has(path)),
   }
-  return state.view === "beam" && beamTargets.length === 0 ? { ...kept, view: "overview", extraUp: 0, extraDown: 0 } : kept
+  const next = state.view === "beam" && beamTargets.length === 0 ? { ...carried, view: "overview" as const, extraUp: 0, extraDown: 0 } : carried
+  return { state: next, lost: lost.size }
 }
 
 /** The canvas node that shows a file: its own node, otherwise the nearest folder node that holds it; undefined when the canvas shows neither. */

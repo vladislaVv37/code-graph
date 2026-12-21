@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { byCode } from "../../graph/index.js"
 import type { EntryPoint, GraphNode } from "../../model.js"
+import type { ProjectView } from "../../view/types.js"
 import type { ImportLink } from "../imports.js"
 import { withoutBom } from "../projectConfig.js"
 import { configDetector } from "./config.js"
@@ -17,9 +16,11 @@ export const defaultDetectors: EntryPointDetector[] = [expressDetector, scriptsD
  * package.json in the project root as an object; null when it is missing, unreadable or not a JSON object.
  * A leading byte order mark is skipped.
  */
-export function readPackageJson(rootDir: string): Record<string, unknown> | null {
+export function readPackageJson(view: ProjectView): Record<string, unknown> | null {
+  const bytes = view.readFile(`${view.root}/package.json`)
+  if (bytes === undefined) return null
   try {
-    const raw: unknown = JSON.parse(withoutBom(readFileSync(join(rootDir, "package.json"), "utf8")))
+    const raw: unknown = JSON.parse(withoutBom(bytes.toString("utf8")))
     return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
   } catch {
     return null
@@ -29,6 +30,11 @@ export function readPackageJson(rootDir: string): Record<string, unknown> | null
 /** Files imported by at least one other project file (type-only imports count, a self-import does not). */
 export function importedFilesOf(links: readonly ImportLink[]): Set<string> {
   return new Set(links.filter((l) => l.from !== l.to).map((l) => l.to))
+}
+
+/** Like `importedFilesOf`, without type-only links: an import of types alone leaves no trace after the build. */
+export function valueImportedFilesOf(links: readonly ImportLink[]): Set<string> {
+  return importedFilesOf(links.filter((l) => !l.typeOnly))
 }
 
 /**

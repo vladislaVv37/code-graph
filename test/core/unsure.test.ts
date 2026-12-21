@@ -8,6 +8,7 @@ import { createProgramBundle } from "../../src/core/indexer/program.js"
 import { readProjectConfig } from "../../src/core/indexer/projectConfig.js"
 import { scanProject } from "../../src/core/indexer/scan.js"
 import type { Graph } from "../../src/core/model.js"
+import { diskView } from "../../src/core/view/disk.js"
 import { edgeList } from "./helpers/graph.js"
 import { tree } from "./helpers/tree.js"
 
@@ -79,7 +80,7 @@ test("a load inside a function passes on no code", () => {
   }))
   expect(edgeList(g)).toEqual([
     "boot.js#<module> -> boot.js#start call sure",
-    "bridge.js#<module> -> boot.js#<module> import sure",
+    "bridge.js#later -> boot.js#<module> import sure",
   ])
 })
 
@@ -238,9 +239,9 @@ test("a type-only import gives no import edge", () => {
 })
 
 test("collectImports marks type-only links", () => {
-  const root = tree(typeOnlyTree)
-  const { files } = scanProject(root, readProjectConfig(root))
-  const { links, unresolved } = collectImports(createProgramBundle(root, files), files)
+  const view = diskView(tree(typeOnlyTree))
+  const { files } = scanProject(view, readProjectConfig(view))
+  const { links, unresolved } = collectImports(createProgramBundle(view, files), files)
   expect(links).toEqual([
     { from: "client.ts", to: "server.ts", line: 1, typeOnly: true },
     { from: "other.ts", to: "server.ts", line: 1 },
@@ -325,9 +326,11 @@ test("every import form links files; lines are merged; a self-import gives nothi
   }))
   expect(edgeList(g)).toEqual([
     "a.ts#<module> -> boot.js#<module> import sure",
+    "a.ts#lazy -> boot.js#<module> import sure",
     "boot.js#<module> -> boot.js#start call sure",
   ])
-  expect(g.edges[0].lines).toEqual([1, 2, 3])
+  expect(g.edges[0].lines).toEqual([1, 2])
+  expect(g.edges[1].lines).toEqual([3])
 })
 
 test("dispatch wins over name match on the same edge; a function assigned to a property is a candidate", () => {

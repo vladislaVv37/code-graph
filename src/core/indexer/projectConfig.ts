@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { parseLayers, type LayerRule } from "../changes/layers.js"
+import type { ProjectView } from "../view/types.js"
 
 export interface ProjectConfig {
   ignore: string[]
@@ -16,21 +16,31 @@ export const withoutBom = (text: string): string => (text.charCodeAt(0) === 0xfe
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [])
 
-/** Reads the optional codegraph.config.json in rootDir (a leading byte order mark is skipped). No file (or no folder): empty values. */
-export function readProjectConfig(rootDir: string): ProjectConfig {
-  const empty: ProjectConfig = { ignore: [], testFiles: null, entryPoints: [] }
-  const file = join(rootDir, CONFIG_FILE_NAME)
-  if (!existsSync(file)) return empty
+function configObject(view: ProjectView): Record<string, unknown> {
+  const file = `${view.root}/${CONFIG_FILE_NAME}`
+  if (!view.fileExists(file)) return {}
   let raw: unknown
   try {
-    raw = JSON.parse(withoutBom(readFileSync(file, "utf8")))
+    const bytes = view.readFile(file)
+    if (bytes === undefined) throw new Error("the file cannot be read")
+    raw = JSON.parse(withoutBom(bytes.toString("utf8")))
   } catch (e) {
     throw new Error(`${CONFIG_FILE_NAME}: ${e instanceof Error ? e.message : String(e)} (${file})`)
   }
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${CONFIG_FILE_NAME}: expected a JSON object (${file})`)
   }
-  const o = raw as Record<string, unknown>
+  return raw as Record<string, unknown>
+}
+
+/** Only the commands that check layers validate them. Older project states can have different rules. */
+export function readLayerRules(view: ProjectView): LayerRule[] | null {
+  return parseLayers(configObject(view).layers)
+}
+
+/** Reads the optional codegraph.config.json in the root of the view (a leading byte order mark is skipped). No file (or no folder): empty values. */
+export function readProjectConfig(view: ProjectView): ProjectConfig {
+  const o = configObject(view)
   const entryPoints: ProjectConfig["entryPoints"] = []
   if (Array.isArray(o.entryPoints)) {
     for (const e of o.entryPoints) {

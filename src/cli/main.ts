@@ -3,13 +3,22 @@ import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { BaseError, baseErrorText, comparisonBases, loadBase, noBaseWarnings, resolveBaseArg, warningTexts, type LoadedBase } from "../core/bases.js"
+import { buildReport } from "../core/changes/report.js"
+import { shortTime } from "../core/changes/titles.js"
 import { blastRadius, blastReport } from "../core/graph/blast.js"
 import { buildIndex } from "../core/graph/index.js"
 import { resolveQuery } from "../core/graph/search.js"
 import { indexProject } from "../core/indexer/indexProject.js"
+import { readLayerRules } from "../core/indexer/projectConfig.js"
+import type { Graph } from "../core/model.js"
+import {
+  deleteAllSnapshots, deleteSnapshot, isSnapshotName, listSnapshots, saveSnapshot, snapshotDir, SnapshotError,
+} from "../core/snapshots/store.js"
+import { diskView } from "../core/view/disk.js"
 import { messages as m, type Messages } from "../i18n/index.js"
 import { DEFAULT_PORT, startServer } from "../server/server.js"
-import { formatBlast, formatStats } from "./format.js"
+import { formatBlast, formatChanges, formatStats } from "./format.js"
 import { openBrowser } from "./open.js"
 
 export interface CliIO {
@@ -23,9 +32,16 @@ export interface CliIO {
 const OPTIONS = {
   json: { type: "boolean" },
   out: { type: "string" },
+  base: { type: "string" },
+  all: { type: "boolean" },
+  name: { type: "string" },
+  list: { type: "boolean" },
+  delete: { type: "string" },
+  "delete-all": { type: "boolean" },
   ignore: { type: "string", multiple: true },
   "no-unsure": { type: "boolean" },
   "no-open": { type: "boolean" },
+  "no-changes": { type: "boolean" },
   port: { type: "string" },
   help: { type: "boolean" },
 } as const
@@ -33,9 +49,11 @@ const OPTIONS = {
 /** The built web app: `dist/web` in the tool's own package root, two folders up from src/cli and from dist/cli. */
 const WEB_DIR = fileURLToPath(new URL("../../dist/web", import.meta.url))
 
-/** Runs one command and returns the exit code: 0 success, 1 error, 2 query not found or ambiguous. */
+type Parsed = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>
+
+/** Runs one command. Exit 2 means a query, earlier state or snapshot could not be selected. */
 export async function runCli(argv: string[], io: CliIO): Promise<number> {
-  let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>
+  let parsed: Parsed
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true })
   } catch (error) {
@@ -48,7 +66,14 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     return 0
   }
 
-  const command = ["serve", "blast", "index"].includes(positionals[0] ?? "") ? positionals.shift()! : "serve"
+  const command = ["serve", "blast", "index", "diff", "snapshot"].includes(positionals[0] ?? "") ? positionals.shift()! : "serve"
+  const snapshotOps = [values.name, values.list, values.delete, values["delete-all"]].filter(x => x !== undefined)
+  if (snapshotOps.length > (command === "snapshot" ? 1 : 0)
+    || (command !== "diff" && (values.base !== undefined || values.all))
+    || (command === "snapshot" && values.json)) {
+    io.stderr(m.badArguments(argv.join(" ")))
+    return 1
+  }
   if (command === "blast" && positionals.length === 0) {
     io.stderr(m.missingQuery)
     return 1
@@ -69,14 +94,17 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
     }
   }
 
-  const graph = loadGraph(dir, values.ignore ?? [], io, m)
+  if (command === "snapshot") return snapshot(dir, values, io)
+  const graph = loadGraph(dir, values.ignore ?? [], io, m, command === "diff")
   if (typeof graph === "number") return graph
+  if (command === "diff") return diff(graph, values, io)
 
   if (command === "serve") {
     const root = resolve(io.cwd, dir), ignore = values.ignore ?? []
     let server
     try {
-      server = await startServer({ rootDir: root, graph, reindex: () => indexProject(root, { ignore }), webDir: WEB_DIR, port })
+      server = await startServer({ rootDir: root, graph, reindex: () => indexProject(root, { ignore }), webDir: WEB_DIR, port,
+        ignore, autoChanges: !values["no-changes"] })
     } catch (error) {
       io.stderr(m.serverFailed(port ?? DEFAULT_PORT, error instanceof Error ? error.message : String(error)))
       return 1
@@ -123,8 +151,85 @@ export async function runCli(argv: string[], io: CliIO): Promise<number> {
   return 0
 }
 
-/** Indexes the directory; on failure prints one line to stderr and returns the exit code instead. */
-function loadGraph(dir: string, ignore: string[], io: CliIO, m: Messages) {
+function snapshot(dir: string, values: Parsed["values"], io: CliIO): number {
+  const root = resolve(io.cwd, dir)
+  const c = m.changes
+  try {
+    if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+      io.stderr(m.dirNotFound(dir))
+      return 1
+    }
+    // Listing and deleting still work when the project can no longer be indexed.
+    if (values.list) {
+      const saved = listSnapshots(root)
+      const folder = snapshotDir(root)
+      io.stdout(saved.length ? c.keptIn(folder) : c.noneKept(folder))
+      for (const item of saved) io.stdout(`${item.name}   ${shortTime(item.savedAt)}`)
+    } else if (values.delete !== undefined) {
+      if (!isSnapshotName(values.delete)) throw new SnapshotError("bad-name", values.delete)
+      if (!deleteSnapshot(root, values.delete)) {
+        io.stderr(c.noSnapshot(values.delete))
+        return 2
+      }
+      io.stdout(c.deletedSnapshot(values.delete))
+    } else if (values["delete-all"]) {
+      io.stdout(c.deletedCount(deleteAllSnapshots(root)))
+    } else {
+      const graph = loadGraph(dir, values.ignore ?? [], io, m)
+      if (typeof graph === "number") return graph
+      const saved = saveSnapshot(root, graph, values.name)
+      io.stdout(c.savedSnapshot(saved.name))
+      io.stdout(snapshotDir(root))
+    }
+    return 0
+  } catch (error) {
+    if (error instanceof SnapshotError) {
+      io.stderr(error.code === "bad-name" ? c.badName : error.code === "name-taken" ? c.taken(error.snapshot) : c.unreadable(error.snapshot))
+    } else io.stderr(error instanceof Error ? error.message : String(error))
+    return 1
+  }
+}
+
+function diff(graph: Graph, values: Parsed["values"], io: CliIO): number {
+  const root = graph.root
+  try {
+    const rules = readLayerRules(diskView(root))
+    const available = values.base === undefined ? comparisonBases(root) : null
+    const bases = available?.choices ?? null
+    const id = values.base !== undefined ? resolveBaseArg(root, values.base, io.cwd) : bases!.default
+    const warnings = id ? [] : noBaseWarnings(root, bases)
+    let earlier: LoadedBase | null = null
+    if (id) {
+      try {
+        earlier = loadBase(root, id, { current: graph, ignore: values.ignore }, available?.git)
+        warnings.push(...warningTexts(earlier.warnings, m))
+      } catch (error) {
+        if (!(error instanceof BaseError || error instanceof SnapshotError)) throw error
+        const reason = error instanceof BaseError ? baseErrorText(error, m) : m.changes.unreadable(error.snapshot)
+        if (values.base !== undefined || !id.startsWith("snapshot:")) {
+          io.stderr(reason)
+          return 2
+        }
+        warnings.push(m.changes.snapshotNotUsed(reason))
+      }
+    }
+    const report = buildReport(earlier?.graph ?? null, graph, rules, earlier?.info ?? null, warnings)
+    const inGit = bases?.options.some(option => option.info.kind === "git") ?? false
+    io.stdout(values.json ? JSON.stringify(report) : formatChanges(report, graph, m, { all: !!values.all, inGit }))
+    return 0
+  } catch (error) {
+    if (error instanceof BaseError) {
+      io.stderr(baseErrorText(error, m))
+      return 2
+    }
+    if (error instanceof SnapshotError) io.stderr(m.changes.unreadable(error.snapshot))
+    else io.stderr(error instanceof Error ? error.message : String(error))
+    return 1
+  }
+}
+
+/** A comparison can have an empty current side after the last file was removed. */
+function loadGraph(dir: string, ignore: string[], io: CliIO, m: Messages, allowEmpty = false) {
   const root = resolve(io.cwd, dir)
   if (!existsSync(root) || !statSync(root).isDirectory()) {
     io.stderr(m.dirNotFound(dir))
@@ -132,7 +237,7 @@ function loadGraph(dir: string, ignore: string[], io: CliIO, m: Messages) {
   }
   try {
     const graph = indexProject(root, { ignore })
-    if (graph.files.length === 0) {
+    if (!allowEmpty && graph.files.length === 0) {
       io.stderr(m.noSourceFiles(dir))
       return 1
     }

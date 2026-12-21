@@ -130,3 +130,28 @@ test("a package.json that starts with a byte order mark gives the same entry poi
   expect(plain.entryPoints.map((e) => e.id)).toEqual(["script:cli/tool.js", "script:server.js"])
   expect(marked.entryPoints).toEqual(plain.entryPoints)
 })
+
+const scripts = (files: Record<string, string>) =>
+  indexProject(tree(files)).entryPoints.filter((e) => e.kind === "script").map((e) => e.label)
+
+test("a script stays an entry point when another file takes only a type from it", () => {
+  expect(scripts({
+    "scripts/job.ts": "export interface Job { id: string }\nexport function run() {}\nrun()\n",
+    "src/use.ts": 'import type { Job } from "../scripts/job"\nexport const j: Job = { id: "1" }\n',
+    "src/also.ts": 'import { type Job } from "../scripts/job"\nexport const k: Job = { id: "2" }\n',
+  })).toEqual(["scripts/job.ts"])
+})
+
+test("a file of types in a scripts folder does not become a script because its imports are type-only", () => {
+  expect(scripts({
+    "scripts/types.ts": "export interface Job { id: string }\n",
+    "src/use.ts": 'import type { Job } from "../scripts/types"\nexport const j: Job = { id: "1" }\n',
+  })).toEqual([])
+})
+
+test("a file that runs code and gives a value to another file is not a script", () => {
+  expect(scripts({
+    "src/setup.ts": "export const ready = init()\nfunction init() { return true }\n",
+    "src/use.ts": 'import { ready } from "./setup"\nexport const r = ready\n',
+  })).toEqual([])
+})

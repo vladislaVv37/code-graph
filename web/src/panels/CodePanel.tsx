@@ -5,12 +5,16 @@ import hljs from "highlight.js/lib/core"
 import javascript from "highlight.js/lib/languages/javascript"
 import typescript from "highlight.js/lib/languages/typescript"
 import xml from "highlight.js/lib/languages/xml"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react"
+import { baseId } from "../../../src/core/changes/baseId.js"
+import { lineDiff } from "../../../src/core/changes/lineDiff.js"
 import type { GraphIndex } from "../../../src/core/graph/index.js"
-import type { NodeSource } from "../../../src/core/model.js"
+import type { ChangeReport, NodeSource } from "../../../src/core/model.js"
 import { messages as m } from "../../../src/i18n/index.js"
-import { fetchSource } from "../api.js"
+import { fetchEarlierSource, fetchSource } from "../api.js"
+import { noLinesReason, whatChanged, type WhatChanged } from "../changes/whatChanged.js"
 import { codeLanguage, editorLink, neighbours, notCountedSites, type Neighbour } from "../details.js"
+import { CallChanges, WhatChangedView, type LinesAnswer } from "./WhatChanged.js"
 
 // Only what the project's files need: JavaScript and TypeScript, and XML, which both embed for JSX
 hljs.registerLanguage("javascript", javascript)
@@ -20,6 +24,7 @@ hljs.registerLanguage("xml", xml)
 export interface CodePanelProps {
   index: GraphIndex                   // the graph on the screen; a new one (after a refresh) asks for the code again
   id: string                          // the graph node whose code is shown
+  changes?: { report: ChangeReport; inGit: boolean }
   refreshing: boolean                 // a refresh is running: its button in the panel is disabled
   onRefresh(): void                   // what btn-refresh does
   onClose(): void
@@ -30,7 +35,10 @@ export interface CodePanelProps {
 export type CodeAnswer = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; source: NodeSource }
 
 /** The code as markup: highlight.js escapes the text it is given, so this is the only markup the panel inserts. */
-const highlighted = (source: NodeSource) => hljs.highlight(source.code, { language: codeLanguage(source.file), ignoreIllegals: true }).value
+export function SourceCode({ source }: { source: NodeSource }) {
+  const code = useMemo(() => hljs.highlight(source.code, { language: codeLanguage(source.file), ignoreIllegals: true }).value, [source])
+  return <pre className="code"><code className="hljs" dangerouslySetInnerHTML={{ __html: code }} /></pre>
+}
 
 function NeighbourList({ title, list, onSelect }: { title: string; list: Neighbour[]; onSelect(id: string): void }) {
   return (
@@ -52,37 +60,90 @@ function NeighbourList({ title, list, onSelect }: { title: string; list: Neighbo
   )
 }
 
-/** What the panel draws for an answer; CodePanel asks the server and hands the answer here. */
-export function CodeView({ index, id, answer, refreshing, onRefresh, onClose, onSelect }: CodePanelProps & { answer: CodeAnswer }) {
-  const node = index.nodeById.get(id)
+/** A current source has no base. A null base skips the request entirely, as for a snapshot. */
+export function useSource(index: GraphIndex, id: string, base?: string | null): CodeAnswer {
+  const [result, setResult] = useState<{ for: [GraphIndex, string, string | undefined]; answer: CodeAnswer }>()
+  useEffect(() => {
+    if (base === null) return
+    let live = true
+    const receive = (answer: CodeAnswer) => { if (live) setResult({ for: [index, id, base], answer }) }
+    const request = base === undefined ? fetchSource(id) : fetchEarlierSource(id, base)
+    request.then(
+      source => receive({ status: "ready", source }),
+      (error: unknown) => receive({ status: "failed", message: error instanceof Error ? error.message : String(error) }),
+    )
+    return () => { live = false }
+  }, [index, id, base])
+  if (!result || result.for[0] !== index || result.for[1] !== id || result.for[2] !== base) return { status: "loading" }
+  return result.answer
+}
+
+type ViewProps = CodePanelProps & { answer: CodeAnswer }
+
+function ChangedTabs({ index, id, answer, changes, onSelect, what, children }: ViewProps & {
+  changes: NonNullable<CodePanelProps["changes"]>; what: WhatChanged; children: ReactNode
+}) {
+  const [active, setActive] = useState<"code" | "changes">("changes")
+  const prefix = useId()
+  const { report, inGit } = changes
+  const base = report.base!
+  const reason = noLinesReason(base)
+  const before = report.nodes.find(c => c.status === "changed" && c.id === id)?.before ?? id
+  const earlier = useSource(index, before, reason ? null : baseId(base))
+  // Keep the answer when switching tabs, and never compare texts from two different selections.
+  const lines = useMemo<LinesAnswer>(() => {
+    if (reason) return { status: "none", reason }
+    if (earlier.status === "failed") return { status: "none", reason: "failed", error: earlier.message }
+    if (earlier.status !== "ready" || answer.status !== "ready") return { status: "loading" }
+    const rows = lineDiff(earlier.source.code, answer.source.code)
+    return rows ? { status: "ready", rows, beforeStart: earlier.source.startLine, afterStart: answer.source.startLine }
+      : { status: "none", reason: "too-long" }
+  }, [reason, earlier, answer])
+
+  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+    const { key } = event
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
+    event.preventDefault()
+    const next = key === "Home" ? 0 : key === "End" ? 1 : active === "code" ? 1 : 0
+    const tab = event.currentTarget.querySelectorAll("button")[next]
+    tab.focus()
+    tab.click()
+  }
+  return (
+    <>
+      <div className="panel-tabs" role="tablist" aria-label={m.ui.codeOf(index.nodeById.get(id)!.name)} onKeyDown={move}>
+        {(["code", "changes"] as const).map(key => (
+          <button key={key} type="button" role="tab" id={prefix + key} data-testid={`tab-${key}`}
+            aria-selected={active === key} tabIndex={active === key ? 0 : -1} onClick={() => setActive(key)}>
+            {key === "code" ? m.ui.tabCode : m.ui.tabChanges}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" aria-labelledby={prefix + "code"} hidden={active !== "code"}>{active === "code" && children}</div>
+      <div role="tabpanel" aria-labelledby={prefix + "changes"} hidden={active !== "changes"} tabIndex={active === "changes" ? 0 : -1}>
+        {active === "changes" && (answer.status === "failed" && !reason
+          ? <p className="panel-note" role="alert">{m.ui.codeFailed(answer.message)}</p>
+          : <WhatChangedView what={what} inGit={inGit} lines={lines} onSelect={onSelect} />)}
+      </div>
+    </>
+  )
+}
+
+function CodeBody({ index, id, answer, onSelect, what }: ViewProps & { what: WhatChanged | null }) {
+  const node = index.nodeById.get(id)!
   const near = useMemo(() => neighbours(index, id), [index, id])
   const sites = useMemo(() => notCountedSites(index, id), [index, id])
-  const code = useMemo(() => (answer.status === "ready" ? highlighted(answer.source) : ""), [answer])
-  if (!node) return null
-  const source = answer.status === "ready" ? answer.source : undefined
   return (
-    <aside className="code-panel" data-testid="code-panel" aria-label={m.ui.codeOf(node.name)}>
-      <header className="panel-head">
-        <h2 className="panel-name" title={node.name}>{node.name}</h2>
-        <button type="button" className="button panel-close" aria-label={m.ui.closePanel} title={m.ui.closePanel} onClick={onClose}>✕</button>
-      </header>
-      <p className="panel-place path">{source ? `${source.file}:${source.startLine}-${source.endLine}` : node.file}</p>
+    <>
       <p className="panel-signature">{node.signature}</p>
       {node.doc && <p className="panel-doc">{node.doc}</p>}
       <a className="panel-link" href={editorLink(index.graph.root, node.file, node.startLine)}>{m.ui.openInEditor}</a>
 
-      {source?.stale && (
-        <div className="panel-stale" role="status">
-          <span>{m.ui.stale}</span>
-          <button type="button" className="button" data-testid="btn-refresh-panel" disabled={refreshing} onClick={onRefresh}>
-            {m.ui.refresh}
-          </button>
-        </div>
-      )}
-      {answer.status === "ready" && <pre className="code"><code className="hljs" dangerouslySetInnerHTML={{ __html: code }} /></pre>}
+      {answer.status === "ready" && <SourceCode source={answer.source} />}
       {answer.status === "loading" && <p className="panel-note" role="status">{m.ui.loadingCode}</p>}
       {answer.status === "failed" && <p className="panel-note" role="alert">{m.ui.codeFailed(answer.message)}</p>}
 
+      {what?.status === "rewired" && <CallChanges calls={what.calls} onSelect={onSelect} />}
       <NeighbourList title={m.callersTitle} list={near.callers} onSelect={onSelect} />
       <NeighbourList title={m.calleesTitle} list={near.callees} onSelect={onSelect} />
       {node.externalCalls.length > 0 && (
@@ -107,25 +168,42 @@ export function CodeView({ index, id, answer, refreshing, onRefresh, onClose, on
           </ul>
         </section>
       )}
+    </>
+  )
+}
+
+/** What the panel draws for an answer. The comparison is scoped to the report shown on the canvas. */
+export function CodeView(props: ViewProps) {
+  const { index, id, answer, refreshing, onRefresh, onClose, changes } = props
+  const node = index.nodeById.get(id)
+  const report = changes?.report
+  const what = useMemo(() => report?.base ? whatChanged(report, index, id) : null, [report, index, id])
+  if (!node) return null
+  const body = <CodeBody {...props} what={what} />
+  const source = answer.status === "ready" ? answer.source : undefined
+  return (
+    <aside className="code-panel" data-testid="code-panel" aria-label={m.ui.codeOf(node.name)}>
+      <header className="panel-head">
+        <h2 className="panel-name" title={node.name}>{node.name}</h2>
+        <button type="button" className="button panel-close" aria-label={m.ui.closePanel} title={m.ui.closePanel} onClick={onClose}>✕</button>
+      </header>
+      <p className="panel-place path">{source ? `${source.file}:${source.startLine}-${source.endLine}` : node.file}</p>
+      {what?.movedFrom && <p className="panel-note">{m.ui.movedFrom(what.movedFrom)}</p>}
+      {source?.stale && (
+        <div className="panel-stale" role="status">
+          <span>{m.ui.stale}</span>
+          <button type="button" className="button" data-testid="btn-refresh-panel" disabled={refreshing} onClick={onRefresh}>
+            {m.ui.refresh}
+          </button>
+        </div>
+      )}
+      {changes && what?.status === "changed"
+        ? <ChangedTabs key={id} {...props} changes={changes} what={what}>{body}</ChangedTabs> : body}
     </aside>
   )
 }
 
-/** Asks the server for the code of the node when the panel opens and again for every new graph (a refresh). */
 export function CodePanel(props: CodePanelProps) {
-  const { index, id } = props
-  const [answer, setAnswer] = useState<{ for: [GraphIndex, string]; answer: CodeAnswer } | null>(null)
-  useEffect(() => {
-    let live = true
-    fetchSource(id).then(
-      (source) => { if (live) setAnswer({ for: [index, id], answer: { status: "ready", source } }) },
-      (error: unknown) => {
-        if (live) setAnswer({ for: [index, id], answer: { status: "failed", message: error instanceof Error ? error.message : String(error) } })
-      },
-    )
-    return () => { live = false }
-  }, [index, id])
-  // an answer for another node or another graph is not shown: the panel says that the code is on its way
-  const current = answer && answer.for[0] === index && answer.for[1] === id ? answer.answer : { status: "loading" as const }
-  return <CodeView {...props} answer={current} />
+  const answer = useSource(props.index, props.id)
+  return <CodeView {...props} answer={answer} />
 }

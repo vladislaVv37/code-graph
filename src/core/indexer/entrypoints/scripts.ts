@@ -58,9 +58,10 @@ export const scriptsDetector: EntryPointDetector = {
     const out: EntryPoint[] = []
     for (const file of ctx.files) {
       if (file.isTest || isToolConfig(file.path)) continue
-      const imported = ctx.importedFiles.has(file.path)
+      // a type-only import hides a file of a script folder (it may hold only types) but not a file that runs code
       const runs = named.has(file.path) || hasNodeShebang(file.text)
-        || (!imported && (inScriptFolder(file.path) || runsCodeOnLoad(ctx.bundle.sourceFile(file.path), ctx.table)))
+        || (!ctx.valueImportedFiles.has(file.path) && runsCodeOnLoad(ctx.bundle.sourceFile(file.path), ctx.table))
+        || (inScriptFolder(file.path) && !ctx.importedFiles.has(file.path))
       if (!runs) continue
       out.push({
         id: `script:${file.path}`, kind: "script", label: file.path, nodes: [ctx.table.moduleOf(file.path).id],

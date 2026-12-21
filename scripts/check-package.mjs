@@ -7,15 +7,16 @@
 // 3 install   a second new folder under the system temp folder gets a minimal package.json and the archive
 //             (`npm install --no-audit --no-fund --prefer-offline --ignore-scripts <archive>`: no install script runs).
 // 4 index     the installed `codegraph` command (node_modules/.bin) indexes test/fixtures/shop: exit code 0, 10 files.
-// 5 serve     the installed command serves the shop on a free port from 4610 up: the page, the script and the
-//             stylesheet it names, and /api/graph with 10 files answer; then the server is stopped and must end
-//             within 10 s. A server that cannot be started fails this step like any other check.
-// 6 clean up  the two folders are removed, each only after checking that it is the folder this script made.
+// 5 diff      outside git the installed command first finds no base, then compares with its own snapshot.
+//             The project copy and CODEGRAPH_HOME each get a new folder.
+// 6 serve     the installed command serves the shop on a free port from 4610 up. Check its page, script,
+//             stylesheet and /api/graph with 10 files. The server must stop within 10 s.
+// 7 clean up  the four folders are removed, each only after checking that it is the folder this script made.
 // Prints one line per step and a last line `package check: ok` or `package check: FAILED (<step>)`; exit code 0 or 1.
 // The server is stopped and the folders are removed also when a step fails. Nothing is written into the fixture; in the
 // repository only the prepack build writes, into dist/.
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -44,8 +45,8 @@ function quote(part) {
  * Runs a command to its end and returns its exit code and output. On Windows `npm` and the shims in node_modules/.bin
  * are .cmd files, which Node starts only through cmd.exe: there the command line is one string with every part quoted.
  */
-function run(command, args, { cwd, timeout }) {
-  const options = { cwd, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true }
+function run(command, args, { cwd, timeout, env }) {
+  const options = { cwd, env, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true }
   const result = isWindows
     ? spawnSync([command, ...args].map(quote).join(" "), { ...options, shell: true })
     : spawnSync(command, args, options)
@@ -229,6 +230,25 @@ async function index() {
   return `${SHOP_FILES} files`
 }
 
+async function diff() {
+  const project = makeFolder()
+  state.env = { ...process.env, CODEGRAPH_HOME: makeFolder() }
+  cpSync(SHOP, project, { recursive: true })
+  function firstLine(command, ...args) {
+    const result = run(shim(), [command, project, ...args], { cwd: state.app, env: state.env, timeout: 120_000 })
+    if (result.code !== 0) throw new Error(`${command} exited with code ${result.code}: ${tail(result.stderr || result.stdout)}`)
+    return result.stdout.split(/\r?\n/, 1)[0]
+  }
+  const empty = firstLine("diff")
+  if (empty !== "Nothing to compare with: this folder is not in a git repository and has no snapshot.") {
+    throw new Error(`unexpected first line without a snapshot: ${empty}`)
+  }
+  firstLine("snapshot", "--name", "first")
+  const saved = firstLine("diff")
+  if (!saved.startsWith("Since the snapshot first")) throw new Error(`unexpected first line with a snapshot: ${saved}`)
+  return "no base, then the snapshot first"
+}
+
 /**
  * The command the server is started with. On Windows the shim is a .cmd file, so cmd.exe would stand between this
  * script and the server, and stopping cmd.exe leaves the server running; there the file the shim runs, the `bin` of the
@@ -245,7 +265,7 @@ async function serve() {
   const port = await freePort()
   const [command, args] = serveCommand()
   server = spawn(command, [...args, "serve", SHOP, "--no-open", "--port", String(port)],
-    { cwd: state.app, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+    { cwd: state.app, env: state.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
   const url = await addressOf(server, 60_000)
 
   const page = await get(`${url}/`)
@@ -267,7 +287,7 @@ async function serve() {
 
 // ---------- the run ----------
 
-const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["serve", serve]]
+const steps = [["pack", pack], ["contents", contents], ["install", install], ["index", index], ["diff", diff], ["serve", serve]]
 let failed
 for (const [at, [name, step]] of steps.entries()) {
   const label = `${at + 1} ${name}:`

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { blastRadius, blastReport } from "../../src/core/graph/blast.js"
+import { blastRadius, blastReport, blastSummary } from "../../src/core/graph/blast.js"
 import { buildIndex } from "../../src/core/graph/index.js"
 import type { BlastNode } from "../../src/core/model.js"
 import { G1, makeGraph } from "./helpers/graph.js"
@@ -48,6 +48,28 @@ test("report carries nodes, entry points and unresolved entries", () => {
   expect(rep.nodes).toHaveLength(9)
   expect(rep.entryPoints.map((e) => e.id)).toEqual(["script:a.js", "script:d.js"])
   expect(rep.unresolved).toHaveLength(1)
+})
+
+test("the summary alone counts cycles, tests, unresolved sites and duplicate targets exactly once", () => {
+  for (const targets of [[], ["b.js#parse"], ["c.js#util", "c.js#util"], ["b.js#load", "b.js#parse"]]) {
+    for (const includeUnsure of [true, false]) {
+      expect(blastSummary(ix, targets, { includeUnsure })).toEqual(blastRadius(ix, targets, { includeUnsure }).summary)
+    }
+  }
+  expect(() => blastSummary(ix, ["nope"])).toThrow("Unknown node: nope")
+})
+
+test("a longer sure path still counts and an entry on two paths has one certainty", () => {
+  const a = "a#A", b = "a#B", c = "a#C", d = "a#D"
+  const index = buildIndex(makeGraph({
+    nodes: [a, b, c, d],
+    edges: [[a, c, "call", "unsure"], [a, b], [b, c], [d, c, "call", "unsure"], [c, a]],
+    entryPoints: [{ id: "script:first", kind: "script", nodes: [a, d] }, { id: "script:second", kind: "script", nodes: [d] }],
+  }))
+  expect(blastSummary(index, [c])).toEqual({ entryPoints: 2, functions: 3, tests: 0, uses: 2,
+    unsureEntryPoints: 1, unsureFunctions: 1, notCounted: 0 })
+  expect(blastRadius(index, [c]).upstream).toContainEqual({ id: a, distance: 1, viaUnsure: false })
+  expect(blastSummary(index, [c], { includeUnsure: false })).toMatchObject({ entryPoints: 1, functions: 2, uses: 2, unsureFunctions: 0 })
 })
 
 test("10 000 nodes are traversed in under 300 ms", () => {

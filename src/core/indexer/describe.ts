@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import ts from "typescript"
 
 const MAX_SIGNATURE = 200
@@ -56,16 +55,4 @@ export function leadingDoc(sf: ts.SourceFile, node: ts.Node): string | undefined
   }
   const first = block.find((l) => l !== "")
   return first === undefined ? undefined : firstSentence(first)
-}
-
-/** sha1 of text[start, end) without the cut ranges (sorted, not overlapping), with "\r\n" read as "\n". */
-export function textHash(text: string, start: number, end: number, cuts: [number, number][]): string {
-  let kept = ""
-  let at = start
-  for (const [from, to] of cuts) {
-    kept += text.slice(at, from)
-    at = to
-  }
-  kept += text.slice(at, end)
-  return createHash("sha1").update(kept.replace(/\r\n/g, "\n"), "utf8").digest("hex")
 }

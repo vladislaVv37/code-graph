@@ -1,0 +1,5 @@
+{ "layers": [
+  { "name": "ui", "files": ["src/ui/**"], "mayUse": ["services"] },
+  { "name": "services", "files": ["src/services/**"], "mayUse": ["db"] },
+  { "name": "db", "files": ["src/db/**"] }
+] }

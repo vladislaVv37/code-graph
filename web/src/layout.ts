@@ -114,7 +114,7 @@ function rowOptions(node: CanvasNode): Record<string, string> | undefined {
  * another member, otherwise its last member) to the top of this one (its first member no other member links to,
  * otherwise its first member), with the id `row:<container id>:<r>:<i>`, the top level being `root`.
  */
-function rowLinks(childrenOf: Map<string, CanvasNode[]>, model: CanvasModel): ElkExtendedEdge[] {
+function rowLinks(childrenOf: Map<string, CanvasNode[]>, edges: CanvasModel["edges"]): ElkExtendedEdge[] {
   const containerOf = new Map<string, string>()        // node id -> the id of its container, "" for the top level
   for (const [container, children] of childrenOf) for (const child of children) containerOf.set(child.id, container)
   /** The node and every container above it: [id, its container, …, ""]; just [id] for a node the model does not have. */
@@ -126,7 +126,7 @@ function rowLinks(childrenOf: Map<string, CanvasNode[]>, model: CanvasModel): El
 
   const joins = new Map<string, [string, string][]>()  // container -> the pairs of its children a link joins, source first
   const bound = new Set<string>()
-  for (const edge of model.edges) {
+  for (const edge of edges) {
     const from = path(edge.source), to = path(edge.target)
     const holdsTarget = new Set(to.slice(1))
     const at = from.findIndex((id, i) => i > 0 && holdsTarget.has(id))
@@ -221,10 +221,12 @@ export function toElkGraph(model: CanvasModel): ElkNode {
   }
   const level = (nodes: CanvasNode[]): ElkNode[] => [...nodes].sort((a, b) => byCode(a.id, b.id)).map(toElk)
 
-  const edges: ElkExtendedEdge[] = [...model.edges]
+  // A cycle drawn over the diagram cannot join two rows or change any of the boxes.
+  const structural = model.edges.filter(edge => !edge.overlay)
+  const edges: ElkExtendedEdge[] = structural
     .sort((a, b) => byCode(a.id, b.id))
     .map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] }))
-  edges.push(...rowLinks(childrenOf, model))           // after the edges of the model; the canvas never draws them
+  edges.push(...rowLinks(childrenOf, structural))      // after the edges of the model; the canvas never draws them
 
   return {
     id: "root",

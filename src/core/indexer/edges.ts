@@ -1,7 +1,7 @@
 import ts from "typescript"
 import { byCode } from "../graph/index.js"
 import type { EdgeKind, ExternalCall, GraphEdge, GraphNode, UnresolvedCalls } from "../model.js"
-import { isMissingImport, runsCodeOnLoad, type ImportLink } from "./imports.js"
+import { filesThatRun, isMissingImport, runsCodeOnLoad, type ImportLink, type ImportSites } from "./imports.js"
 import {
   importBindingOf, isExportList, isExportsTarget, isRequireCall, memberChain, outermost, skipOuter, type ImportBinding,
   type NodeTable,
@@ -68,19 +68,21 @@ const isIntrinsicTag = (tag: ts.JsxTagNameExpression): boolean =>
  * name-only calls that gave no edge (`Graph.unresolved`); one traversal per file.
  * Also sets `externalCalls` and `dynamicCalls` of every node in the table.
  * A call, `new`, JSX element or tagged template is classified in this order: it resolves to nodes → sure edges, plus
- * `dispatch` edges to the overrides of the target; its declarations are members without a node (interface members,
- * abstract methods) with implementations in project classes → `dispatch` edges; its root is bound to an import of a
+ * `dispatch` edges to the overrides of the target. Members without a node (signatures, abstract methods) give
+ * `dispatch` edges to implementations in classes and typed object literals. If the root is bound to an import of a
  * project file that was not found → nothing, counted nowhere; `f.call/apply/bind(…)` on a project function f →
  * `call` (bind: `ref`) edges to f; its root is bound to an import of a package → external call; a called identifier
  * declared only outside the project (standard library, installed types) → external call of "<global>"; its target
  * holds a value made by project code (isUnlinkedTarget) → unlinked reference; a method call without a symbol → name
  * match (`name-match` edges, or an unresolved member call); anything else → nothing.
- * `imports` give an `import` edge between module nodes when the imported file runs code on load, itself or through
- * the files it loads when it is loaded: by an import or export declaration, or by a `require(…)` or `import(…)` of
- * `importCalls` (collectImports) that belongs to its module node.
+ * `imports` give `import` edges to the module node of the imported file when that file runs code on load, itself or
+ * through the files it loads when it is loaded (every link that is not in `lazy`). Each site of such a link
+ * (collectImports) gives an edge: an import or export declaration from the module node of the importing file, a
+ * `require(…)` or `import(…)` call from the node that holds the call, so that a load inside a function belongs to
+ * that function.
  */
 export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: Resolver, files: ScannedFile[],
-  imports: ImportLink[], importCalls: ReadonlyMap<ImportLink, readonly ts.CallExpression[]>): EdgeResult {
+  imports: ImportLink[], sites: ReadonlyMap<ImportLink, ImportSites>, lazy: ReadonlySet<ImportLink>): EdgeResult {
   const { checker } = bundle
   const projectFiles = new Set(files.map((f) => bundle.sourceFile(f.path)))
   const edges = new Map<string, { edge: GraphEdge; lines: Set<number> }>()
@@ -181,7 +183,7 @@ export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: 
     const throughSuper = (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
       && skipOuter(callee.expression).kind === ts.SyntaxKind.SuperKeyword
     const dispatch = throughSuper ? []
-      : dispatchTargets(resolution.declarations, bundle, table).filter((n) => !resolution.targets.includes(n))
+      : dispatchTargets(resolution.declarations, bundle, table, callee).filter((n) => !resolution.targets.includes(n))
     if (resolution.targets.length > 0 || dispatch.length > 0) {
       for (const to of resolution.targets) addEdge(from, to, "call", line)
       for (const to of dispatch) addEdge(from, to, "call", line, "dispatch")
@@ -262,25 +264,15 @@ export function collectEdges(bundle: ProgramBundle, table: NodeTable, resolver: 
   for (const file of files) ts.forEachChild(bundle.sourceFile(file.path), visit)
 
   const live = imports.filter((link) => !link.typeOnly && link.from !== link.to)
-  const runs = new Set<string>()
-  for (const to of new Set(live.map((link) => link.to))) if (runsCodeOnLoad(bundle.sourceFile(to), table)) runs.add(to)
-  // a `require(…)` or `import(…)` inside a named function does not run when its file is loaded
-  const loadsOnLoad = live.filter((link) => {
-    const sites = importCalls.get(link)
-    return sites === undefined || sites.some((call) => table.enclosing(call) === table.moduleOf(link.from))
-  })
-  // a file that only imports runs the code of what it loads; to a fixed point, so that a cycle of imports ends
-  for (let changed = true; changed;) {
-    changed = false
-    for (const link of loadsOnLoad) {
-      if (runs.has(link.to) && !runs.has(link.from)) {
-        runs.add(link.from)
-        changed = true
-      }
-    }
-  }
+  const seed = [...new Set(live.map((link) => link.to))].filter((to) => runsCodeOnLoad(bundle.sourceFile(to), table))
+  // a file that only imports runs the code of what it loads when it is loaded; a lazy load runs later, in its function
+  const { runs } = filesThatRun(seed, live.filter((link) => !lazy.has(link)))
   for (const link of live) {
-    if (runs.has(link.to)) addEdge(table.moduleOf(link.from), table.moduleOf(link.to), "import", link.line)
+    if (!runs.has(link.to)) continue
+    const to = table.moduleOf(link.to)
+    const { declared, calls } = sites.get(link) ?? { declared: true, calls: [] }   // a link without sites counts as a declaration
+    if (declared) addEdge(table.moduleOf(link.from), to, "import", link.line)
+    for (const call of calls) addEdge(table.enclosing(call), to, "import", lineOf(call))
   }
 
   for (const node of table.nodes) {
