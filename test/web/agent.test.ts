@@ -1,8 +1,16 @@
 import { expect, test } from "vitest"
 import { buildIndex } from "../../src/core/graph/index.js"
 import type { ActivityEntry } from "../../src/core/model.js"
+import { argumentOf } from "../../web/src/agent/model.js"
 import { buildCanvas, initialState, reduce } from "../../web/src/state.js"
 import { makeGraph } from "../core/helpers/graph.js"
+
+test("the agent panel labels grouped lookups and reads without needing source text", () => {
+  const label = (args: ActivityEntry["args"]) => argumentOf({ args } as ActivityEntry)
+  expect(label({ queries: ["run", "show"] })).toBe("run, show")
+  expect(label({ reads: ["a.ts", "b.ts#run"] })).toBe("a.ts, b.ts#run")
+  expect(label({ mode: "text", path: "src/views" })).toBe("src/views")
+})
 
 test("the slice is paged by 40, prioritizes recorded targets and never adds a target not in the reply", () => {
   const ids = Array.from({ length: 81 }, (_, i) => `lib.js#f${i}`)

@@ -91,6 +91,19 @@ test("one combined radius counts order once and includes direct evidence for eac
   expect(parse(radiusAnswer(index, [b], { target: b, include_unsure: false }, header)).summary.functions).toBe(0)
 })
 
+test("a hint appears only on the first page of a radius with no detected entry points", () => {
+  const target = "base.ts#Base.run"
+  const callers = Array.from({ length: 30 }, (_, i) => `lib.ts#use${i}`)
+  const args = { target, max_bytes: MIN_BYTES }
+  const index = buildIndex(makeGraph({ nodes: [target, ...callers], edges: callers.map(n => [n, target]) }))
+  const first = parse(radiusAnswer(index, [target], args, header))
+  expect(first.summary.entryPoints).toBe(0)
+  expect(first.hint).toMatch(/interface calls.*callbacks.*find.*text/)
+  expect(first.nextCursor).toBeTruthy()
+  const second = parse(radiusAnswer(index, [target], { ...args, cursor: first.nextCursor }, header))
+  expect(second.hint).toBeUndefined()
+})
+
 test("a trail page retains original step numbers, a path reports no route, and external calls have counts", () => {
   const index = buildIndex(G1)
   const start = { nodes: ["a.js#main"] }

@@ -25,6 +25,30 @@ function client(root: string, live?: LiveIndex) {
 }
 
 const program = "function tax() { return 1 }\nfunction price() { return tax() + 2 }\nprice()"
+test("an inherited interface method connects the script to its result only through a possible link", () => {
+  const call = client(tree({ "ui.ts": [
+    "interface Action { run(): void }",
+    "class Base { run() { save() } }",
+    "class Editor extends Base implements Action {}",
+    "function button(action: Action) { action.run() }",
+    "function save() {}",
+    "button(new Editor())",
+  ].join("\n") }))
+  const from = "ui.ts#button", middle = "ui.ts#Base.run", to = "ui.ts#save"
+  expect(call("function", { id: middle, fields: ["callers"] }).callers).toMatchObject([
+    { id: from, lines: [4], reason: "dispatch", certainty: "unsure" },
+  ])
+  expect(call("trail", { from, to })).toMatchObject({
+    found: true, certainty: "unsure", steps: [{ id: from }, { id: middle }, { id: to }],
+  })
+  const radius = call("blast_radius", { target: to })
+  expect(radius.summary).toMatchObject({ entryPoints: 1, unsureEntryPoints: 1 })
+  expect(radius.hint).toBeUndefined()
+  const sure = call("blast_radius", { target: to, include_unsure: false })
+  expect(sure.summary.entryPoints).toBe(0)
+  expect(sure.hint).toMatch(/include_unsure/)
+})
+
 test("a session with all six tools changes neither the project nor the application data by default", () => {
   const root = tree({ "shop.js": program })
   const call = client(root)

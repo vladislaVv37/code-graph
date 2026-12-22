@@ -339,11 +339,13 @@ async function mcp() {
       let version
       async function ask(name, args) {
         const result = await client.callTool({ name, arguments: args })
-        const reply = JSON.parse(result.content[0].text)
+        const text = result.content[0].text
+        const source = !result.isError && args.format === "source"
+        const reply = JSON.parse(source ? text.split("\n", 1)[0] : text)
         if (result.isError) throw new Error(reply.error)
         if (!reply.v || (version ? reply.v !== version || reply.rebuilt : !reply.rebuilt)) throw new Error("expected one shared index")
         version = reply.v
-        return reply
+        return source ? text.split("\n") : reply
       }
       const id = (await ask("find", { query: "priceOf" })).results[0]?.id
       if (id !== "src/price.js#priceOf") throw new Error("wrong search result")
@@ -355,13 +357,22 @@ async function mcp() {
       if (hit?.file !== "src/price.js" || hit.line !== 4) throw new Error("wrong literal search result")
       const range = await ask("function", { file: hit.file, from_line: hit.line, to_line: hit.line })
       if (range.code !== hit.text) throw new Error("source and literal search disagree")
+      const batch = await ask("find", { mode: "text", queries: ["base(item) * 1.2", "return item.price"], path: hit.file })
+      const row = batch.groups[1].results[0]
+      if (batch.files[row.file - 1] !== hit.file || batch.groups[0].results[0].text !== hit.text) throw new Error("wrong grouped search")
+      const spans = await ask("function", { format: "source", reads: [
+        { id, from_line: hit.line, to_line: hit.line }, { file: hit.file, from_line: row.line, to_line: row.line },
+      ] })
+      if (spans.length !== 5 || spans[2] !== hit.line + " " + hit.text || spans[4] !== row.line + " " + row.text) {
+        throw new Error("wrong source ranges")
+      }
       if ((await ask("blast_radius", { target: id })).summary.entryPoints !== 3) throw new Error("wrong blast radius")
       if ((await ask("changes", { base: "session" })).nodes.length) throw new Error("unexpected changes")
     } finally { await client.close() }
     const files = readdirSync(dir)
     if (files.length !== 1) throw new Error("expected a single log")
     const records = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map(s => JSON.parse(s))
-    if (records.length !== (modern ? 7 : 14) || records.at(-1).tool !== "changes") throw new Error("missing activity")
+    if (records.length !== (modern ? 9 : 18) || records.at(-1).tool !== "changes") throw new Error("missing activity")
   }
   const clear = run(shim(), ["mcp", "--clear-activity"], { cwd: state.app, env, timeout: 30_000 })
   if (clear.code || readdirSync(dir).length) throw new Error("could not clear activity")

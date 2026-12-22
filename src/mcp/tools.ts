@@ -1,26 +1,19 @@
-import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import { analysisWarnings } from "../core/graph/diagnostics.js"
-import type { GraphIndex } from "../core/graph/index.js"
 import { resolveQuery, search } from "../core/graph/search.js"
-import { readNodeSource } from "../core/source.js"
 import { activityEntry, appendActivity } from "./activity.js"
-import { changesAnswer, find, functionAnswer, hit, overview, radiusAnswer, trailAnswer } from "./answers.js"
+import { changesAnswer, functionAnswer, overview, radiusAnswer, trailAnswer } from "./answers.js"
 import { comparisons } from "./compare.js"
+import { find, hit } from "./find.js"
 import type { Redirect, Reuse } from "./history.js"
 import { LiveIndex, type ProjectOptions, type Version } from "./live.js"
 import { checkTargetCursor, page, type Fields } from "./page.js"
 import { short, ToolProblem } from "./problem.js"
-import { validate, validLiteral, wantsCode, type ToolCall, type ToolName } from "./schema.js"
-import { projectPath, sourcePath, textSearch } from "./text.js"
+import { validate, wantsCode, type ReadSpec, type ToolCall, type ToolName } from "./schema.js"
+import { readSources, readsAnswer, sourceText } from "./source.js"
+import { projectPath } from "./text.js"
 
 export interface ToolOptions extends ProjectOptions { activity?: boolean }
-
-function source(index: GraphIndex, root: string, id: string) {
-  const file = index.nodeById.get(id)!.file
-  sourcePath(realpathSync.native(root), index.fileByPath.get(file)!)
-  return readNodeSource(index.graph, root, id)
-}
 
 function headerFor({ v, index, rebuilt, unsettled }: Version): Fields {
   const warnings = analysisWarnings(index.graph)
@@ -41,7 +34,7 @@ function failure(error: unknown, header: Fields, args: Fields, root: string) {
   return Array.isArray(candidates) ? page("find", { max_bytes: args.max_bytes as number | undefined }, info, { candidates }) : info
 }
 
-/** Prepare the actual JSON first. Only acknowledge notices and record activity for calls the client still wants. */
+/** Prepare the response first. Only acknowledge notices and record activity for calls the client still wants. */
 export class ProjectTools {
   private compare: ReturnType<typeof comparisons>
 
@@ -70,7 +63,7 @@ export class ProjectTools {
       if (error instanceof ToolProblem && error.acknowledge) acknowledge.push(error.acknowledge)
       answer = failure(error, header, args, this.options.root)
     }
-    const text = JSON.stringify(answer)
+    const text = args.format === "source" && !answer.error ? sourceText(answer) : JSON.stringify(answer)
     const ms = Math.round(performance.now() - start)
     const delivered = () => {
       if (version) this.live.delivered(version, acknowledge)
@@ -110,14 +103,7 @@ export class ProjectTools {
     }
     switch (call.name) {
       case "overview": return overview(index, call.args, header)
-      case "find": {
-        const args = call.args
-        if (args.mode === "text" || args.cursor !== undefined) return textSearch(version, this.options.root, args, header)
-        const hits = find(index, args, header)
-        if (args.mode === "symbol" || hits.total || !validLiteral(args.query)) return hits
-        const locations = textSearch(version, this.options.root, args, header)
-        return locations.total ? locations : hits
-      }
+      case "find": return find(version, this.options.root, call.args, header)
       case "blast_radius": {
         const { target } = call.args
         for (const query of new Set(Array.isArray(target) ? target : [target])) select(query)
@@ -128,14 +114,23 @@ export class ProjectTools {
       }
       case "function": {
         const args = call.args
-        let id: string
-        if (args.file !== undefined) {
-          const file = projectPath(args.file)
-          if (!index.fileByPath.has(file)) throw new ToolProblem("Use an indexed project-relative file path from find.")
-          id = file + "#<module>"
-          targets.add(id)
-        } else id = select(args.id!, "id").targets[0]
-        return functionAnswer(index, id, args, notices(), wantsCode(args) ? source(index, this.options.root, id) : undefined)
+        const resolved = new Map<string, string>()
+        const idFor = (spec: ReadSpec) => {
+          if (spec.file !== undefined) {
+            const file = projectPath(spec.file)
+            if (!index.fileByPath.has(file)) throw new ToolProblem("Use an indexed project-relative file path from find.")
+            const id = file + "#<module>"
+            targets.add(id)
+            return id
+          }
+          const id = spec.id!
+          if (!resolved.has(id)) resolved.set(id, select(id, "id").targets[0])
+          return resolved.get(id)!
+        }
+        const spans = wantsCode(args) ? readSources(index, this.options.root, args, idFor) : []
+        if (args.reads || args.format === "source") return readsAnswer(index, spans, args, notices())
+        const id = spans[0]?.id ?? idFor(args)
+        return functionAnswer(index, id, args, notices(), spans[0])
       }
       case "trail": {
         const start = select(call.args.from, "start")

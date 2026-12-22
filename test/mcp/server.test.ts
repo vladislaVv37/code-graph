@@ -64,6 +64,10 @@ test("discover and list do not index, only tools are advertised, unknown argumen
   expect(byName("function").inputSchema.properties.fields.items.enum).toContain("code")
   expect(byName("function").inputSchema.properties.file.description).toMatch(/relative/)
   expect(byName("find").inputSchema.properties.mode.enum).toEqual(["symbol", "text"])
+  expect(byName("find").inputSchema.properties.queries.maxItems).toBe(10)
+  expect(byName("function").inputSchema.properties.reads.maxItems).toBe(4)
+  expect(byName("function").inputSchema.properties.format.enum).toEqual(["json", "source"])
+  expect(result.instructions).toMatch(/queries.*reads.*source/)
   expect(byName("trail").description).toMatch(/cross-file.*one shortest sure path.*branches/)
   for (const t of list.tools) {
     expect(t.annotations.readOnlyHint).toBe(true)
@@ -132,6 +136,29 @@ test("three back-to-back tool calls keep their own ids and share one build", asy
   expect(text((await c.reply(60)).result).targets).toEqual(["main.ts#show"])
   expect(c.logs.filter(s => s.startsWith("Indexing"))).toHaveLength(1)
   expect(c.replies).toHaveLength(3)
+})
+
+test.each([false, true])("grouped lookups and literal source survive one stdio frame per call, legacy=%s", async legacy => {
+  const c = connection(fixture(), legacy)
+  if (legacy) {
+    await c.ask(1, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })
+    c.send(undefined, "notifications/initialized")
+  }
+  const hits = text((await c.ask(2, "tools/call", tool("find", { queries: ["show", "unknown"] }))).result)
+  const id = hits.groups[0].results[0].id
+  expect(hits.groups[1]).toEqual({ total: 0, results: [] })
+  const args = { reads: [{ id }, { file: "main.ts", from_line: 2 }], format: "source" }
+  const { result } = await c.ask(3, "tools/call", tool("function", args))
+  expect(result.content).toEqual([{ type: "text", text: expect.any(String) }])
+  const lines = result.content[0].text.split("\n")
+  expect(JSON.parse(lines[0])).toEqual({ v: hits.v, count: 2 })
+  expect(JSON.parse(lines[1])).toMatchObject({ id, fromLine: 1, toLine: 1 })
+  expect(lines[2]).toBe("1 export function show() { return 3 }")
+  expect(lines[4]).toBe("2 show()")
+  const invalid = await c.ask(4, "tools/call", tool("function", { ...args, fields: ["calls"] }))
+  expect(invalid.result.isError).toBe(true)
+  expect(text(invalid.result).error).toMatch(/reads/)
+  expect(c.logs.filter(s => s.startsWith("Indexing"))).toHaveLength(1)
 })
 
 test("sequential source, path and impact investigations share one index until a real edit", async () => {

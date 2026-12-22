@@ -14,6 +14,23 @@ function remember(table: Table, id: string, entry: FormerNode) {
 
 export const candidate = (n: GraphNode) => ({ id: n.id, signature: short(n.signature), line: n.startLine })
 
+/** A file target can expand to thousands of nodes. Inspect each selected file once. */
+export function namesakes(index: GraphIndex, ids: Iterable<string>) {
+  const files = new Map<string, Map<string, GraphNode[]>>()
+  for (const id of ids) {
+    const node = index.nodeById.get(id)
+    if (!node) continue
+    if (!files.has(node.file)) files.set(node.file, new Map())
+    files.get(node.file)!.set(baseName(node.name), [])
+  }
+  const result = []
+  for (const [file, groups] of files) {
+    for (const n of index.nodesByFile.get(file) ?? []) groups.get(baseName(n.name))?.push(n)
+    for (const nodes of groups.values()) if (nodes.length > 1) for (const n of nodes) result.push(candidate(n))
+  }
+  return result
+}
+
 export interface Redirect { movedFrom: string; id: string; note: string }
 export interface Reuse { id: string; previousNow: string | null; note: string }
 

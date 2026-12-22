@@ -35,7 +35,9 @@ function argsForLog(args: Fields) {
   for (const [key, value] of Object.entries(args)) {
     if (typeof value === "string") result[key] = short(value)
     else if (typeof value === "number" || typeof value === "boolean") result[key] = value
-    else if (Array.isArray(value)) result[key] = value.slice(0, MAX_IDS).map(short)
+    else if (Array.isArray(value)) {
+      result[key] = value.slice(0, MAX_IDS).map(item => short(key === "reads" ? item.id ?? item.file : item))
+    }
   }
   return result
 }
@@ -62,6 +64,9 @@ export function footprint(index: GraphIndex | undefined, answer: Fields) {
     }
   }
   visit("", answer)
+  if (Array.isArray(answer.groups) && Array.isArray(answer.files)) {
+    for (const path of answer.files) if (typeof path === "string" && index?.fileByPath.has(path)) files.add(path)
+  }
   let sourceBytes = 0
   for (const file of files) sourceBytes += index?.fileByPath.get(file)?.bytes ?? 0
   return { ids: [...ids].slice(0, MAX_IDS), idsTotal: ids.size, files: files.size, sourceBytes }
@@ -72,7 +77,8 @@ export function activityEntry(tool: string, args: Fields, targets: string[], ind
   const now = new Date()
   // A literal query can itself contain a piece of source code.
   const text = tool === "find" && (args.mode === "text" || answer.mode === "text")
-  const recorded = text ? { ...args, query: undefined, mode: "text" } : args
+  const fallback = tool === "find" && args.queries && !args.mode && (answer.files || answer.error)
+  const recorded = text || fallback ? { ...args, query: undefined, queries: undefined, ...(text && { mode: "text" }) } : args
   return {
     id: `${now.getTime()}-${process.pid}-${sequence++}`, at: now.toISOString(),
     tool, args: argsForLog(recorded), targets: targets.slice(0, MAX_IDS), v: String(answer.v ?? ""),

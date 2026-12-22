@@ -1,9 +1,60 @@
 import { expect, test } from "vitest"
 import { blastRadius } from "../../src/core/graph/blast.js"
 import { buildIndex } from "../../src/core/graph/index.js"
+import { pathBetween } from "../../src/core/graph/path.js"
 import { indexProject } from "../../src/core/indexer/indexProject.js"
 import { edgeList } from "./helpers/graph.js"
 import { tree } from "./helpers/tree.js"
+
+test("an interface reaches inherited implementations across files and keeps the path possible", () => {
+  const graph = indexProject(tree({
+    "panel.ts": `export interface Actions { replace(): void; replaceAll(): void }
+export function button(a: Actions) {
+  a.replace()
+  a["replaceAll"]()
+}`,
+    "base.ts": `export abstract class Shared<T> {
+  replace() { change() }
+  replaceAll = () => change()
+}
+function change() {}`,
+    "editor.ts": `import type { Actions } from "./panel"
+import { Shared } from "./base"
+class Middle extends Shared<number> {}
+class Editor extends Middle implements Actions {}
+class Other extends Middle implements Actions {}
+export function direct(e: Editor) { e.replace() }`,
+  }))
+  expect(edgeList(graph).filter(e => e.includes(" call "))).toEqual([
+    "base.ts#Shared.replace -> base.ts#change call sure",
+    "base.ts#Shared.replaceAll -> base.ts#change call sure",
+    "editor.ts#direct -> base.ts#Shared.replace call sure",
+    "panel.ts#button -> base.ts#Shared.replace call unsure dispatch",
+    "panel.ts#button -> base.ts#Shared.replaceAll call unsure dispatch",
+  ])
+  const index = buildIndex(graph)
+  const start = "panel.ts#button", end = "base.ts#change"
+  expect(pathBetween(index, start, end)).toMatchObject({ found: true, certainty: "unsure" })
+  expect(pathBetween(index, start, end, { includeUnsure: false }).found).toBe(false)
+  expect(blastRadius(index, [end]).upstream).toContainEqual({ id: start, distance: 2, viaUnsure: true })
+  expect(graph.edges.filter(e => e.from === start).map(e => e.lines)).toEqual([[3], [4]])
+})
+
+test("interface dispatch uses the nearest instance implementation and respects a narrowed receiver", () => {
+  const graph = indexProject(tree({ "a.ts": `interface Task { run(): void }
+interface Local extends Task { local: true }
+class Root { run() {} }
+class Specific extends Root { override run() {} }
+const LocalTask = class extends Specific implements Local { local = true as const; static run() {} }
+class Remote extends Root implements Task { override run() {} }
+export function all(task: Task) { task.run() }
+export function here(task: Local) { task.run() }` }))
+  expect(edgeList(graph).filter(e => e.includes(" call "))).toEqual([
+    "a.ts#all -> a.ts#Remote.run call unsure dispatch",
+    "a.ts#all -> a.ts#Specific.run call unsure dispatch",
+    "a.ts#here -> a.ts#Specific.run call unsure dispatch",
+  ])
+})
 
 test("repeated calls share implementation lookups without merging methods or receiver types", () => {
   const root = tree({ "task.ts": [

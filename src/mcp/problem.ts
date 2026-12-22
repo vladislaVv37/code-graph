@@ -1,4 +1,4 @@
-/** A self-correctable request. Keep diagnostics in the same single JSON block as successful results. */
+/** A self-correctable request. Errors stay in a single JSON block even for source reads. */
 export class ToolProblem extends Error {
   constructor(message: string, readonly details: Record<string, unknown> = {}, readonly acknowledge?: string) { super(message) }
 }

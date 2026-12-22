@@ -1,43 +1,18 @@
-import { baseName } from "../core/changes/pair.js"
 import { baseLong } from "../core/changes/titles.js"
 import { blastRadius } from "../core/graph/blast.js"
 import type { GraphIndex } from "../core/graph/index.js"
 import { pathBetween } from "../core/graph/path.js"
-import { search } from "../core/graph/search.js"
 import { isTestNode } from "../core/graph/steps.js"
 import { trail } from "../core/graph/trail.js"
 import type {
-  BlastNode, ChangeReport, EntryPoint, ExternalCall, Finding, GraphEdge, GraphNode, NodeSource, SearchHit, TrailStart,
+  BlastNode, ChangeReport, EntryPoint, ExternalCall, Finding, GraphEdge, TrailStart,
 } from "../core/model.js"
 import { messages } from "../i18n/index.js"
-import { candidate, type Redirect, type Reuse } from "./history.js"
-import { DEFAULT_BYTES, page, type Fields, type Lists } from "./page.js"
+import { namesakes, type Redirect, type Reuse } from "./history.js"
+import { page, type Fields, type Lists } from "./page.js"
 import { short, ToolProblem } from "./problem.js"
 import type { Args, FunctionField } from "./schema.js"
-
-export const hit = (index: GraphIndex, h: SearchHit) => {
-  const n = h.type === "node" && index.nodeById.get(h.id)
-  if (n) return { type: h.type, ...candidate(n) }
-  if (h.type === "file") return { type: h.type, id: h.id }
-  return { ...h, label: short(h.label) }
-}
-
-/** A file target can expand to thousands of nodes. Inspect each selected file once. */
-function namesakes(index: GraphIndex, ids: Iterable<string>) {
-  const files = new Map<string, Map<string, GraphNode[]>>()
-  for (const id of ids) {
-    const node = index.nodeById.get(id)
-    if (!node) continue
-    if (!files.has(node.file)) files.set(node.file, new Map())
-    files.get(node.file)!.set(baseName(node.name), [])
-  }
-  const result = []
-  for (const [file, groups] of files) {
-    for (const n of index.nodesByFile.get(file) ?? []) groups.get(baseName(n.name))?.push(n)
-    for (const nodes of groups.values()) if (nodes.length > 1) for (const n of nodes) result.push(candidate(n))
-  }
-  return result
-}
+import { codeLines, type SourceSpan } from "./source.js"
 
 const locations = (lines: number[]) => ({ lines: lines.slice(0, 5), sites: lines.length })
 const external = (e: ExternalCall) => ({ ...e, name: short(e.name), module: short(e.module), lines: e.lines.slice(0, 5) })
@@ -60,13 +35,6 @@ export function overview(index: GraphIndex, args: Args<"overview">, header: Fiel
     folders: [...folders].map(([folder, files]) => ({ folder, files })),
     entryPoints: entryPoints.map(entry), skipped: index.graph.skipped,
   })
-}
-
-export function find(index: GraphIndex, args: Args<"find">, header: Fields) {
-  const hits = search(index, args.query, Infinity)
-  const results = hits.slice(0, args.limit ?? 20).map(h => hit(index, h))
-  const sameName = namesakes(index, results.filter(h => h.type === "node").map(h => h.id))
-  return page("find", { max_bytes: args.max_bytes }, { ...header, total: hits.length }, { results, ...(sameName.length && { sameName }) })
 }
 
 function directCaller(index: GraphIndex, n: BlastNode, targets: Set<string>, sureOnly: boolean) {
@@ -94,7 +62,12 @@ export function radiusAnswer(index: GraphIndex, ids: string[], args: Args<"blast
   const entryPoints = radius.entryPoints.map(({ id, viaUnsure }) => ({ ...entry(entries.get(id)!), viaUnsure }))
   const sameName = namesakes(index, targets)
   const lists = { ...(sameName.length && { sameName }), entryPoints, tests, callers }
-  const info = { ...header, summary: radius.summary, targetCount: targets.size }
+  const info: Fields = { ...header, summary: radius.summary, targetCount: targets.size }
+  if (!args.cursor && !radius.summary.entryPoints) {
+    info.hint = args.include_unsure === false
+      ? "No entry points found via sure links. Try include_unsure set to true."
+      : 'No entry points detected. Check interface calls and callbacks with find in mode "text".'
+  }
   if (!notices) return page("blast_radius", args, info, { targets: [...targets], ...lists })
 
   // Charge each reuse or redirect to its target. Acknowledging a notice does not change
@@ -111,35 +84,7 @@ export function radiusAnswer(index: GraphIndex, ids: string[], args: Args<"blast
   return { ...result, targets: shown.map(r => r.id), redirects: shown.flatMap(r => r.redirects), reused: shown.flatMap(r => r.reused) }
 }
 
-function codeLines(source: NodeSource, args: Args<"function">, info: Fields, lists: Lists) {
-  if (source.stale) throw new ToolProblem("The source changed while it was being read. Call function again.")
-  const first = args.from_line ?? source.startLine
-  if (first < source.startLine || first > source.endLine) {
-    throw new ToolProblem(`from_line must be between ${source.startLine} and ${source.endLine}. Use file to read outside a node.`)
-  }
-  if (args.to_line !== undefined && args.to_line < first) throw new ToolProblem("to_line must be at least the first source line.")
-  // Reserve continuation fields and, for a mixed reply, space for the first link and list counts.
-  const envelope = { ...info, code: "", fromLine: first, truncated: true, nextLine: source.endLine }
-  let room = (args.max_bytes ?? DEFAULT_BYTES) - Buffer.byteLength(JSON.stringify(envelope))
-  if (Object.keys(lists).length) room -= 640
-  const lines = source.code.split("\n")
-  const start = first - source.startLine
-  const end = Math.min(source.endLine, args.to_line ?? source.endLine) - source.startLine + 1
-  let i = start
-  for (; i < Math.min(end, lines.length, start + (args.max_lines ?? 120)); i++) {
-    if (args.numbered) lines[i] = `${source.startLine + i}: ${lines[i]}`
-    const bytes = Buffer.byteLength(JSON.stringify(lines[i])) - 2 + (i === start ? 0 : 2)
-    if (room < bytes) {
-      if (i === start) throw new ToolProblem(`Source line ${first} is too long to fit. Increase max_bytes or skip the line.`)
-      break
-    }
-    room -= bytes
-  }
-  const truncated = i < Math.min(end, lines.length)
-  return { code: lines.slice(start, i).join("\n"), fromLine: first, truncated, ...(truncated && { nextLine: source.startLine + i }) }
-}
-
-export function functionAnswer(index: GraphIndex, id: string, args: Args<"function">, header: Fields, source?: NodeSource) {
+export function functionAnswer(index: GraphIndex, id: string, args: Args<"function">, header: Fields, source?: SourceSpan) {
   const n = index.nodeById.get(id)!
   // A line range is independently readable. It never needs an earlier request to suppress repeated links.
   const include = (key: FunctionField) =>

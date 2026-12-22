@@ -8,6 +8,19 @@ export type Fields = Record<string, unknown>
 export type Lists = Record<string, readonly unknown[]>
 export interface PageOptions { cursor?: string; max_bytes?: number }
 
+export const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
+
+/** Fill an optional array whose brackets and total are already in the reply. */
+export function fitItems<T>(items: readonly T[], room: number) {
+  const shown: T[] = []
+  for (const item of items) {
+    room -= jsonBytes(item) + (shown.length ? 1 : 0)
+    if (room < 0) break
+    shown.push(item)
+  }
+  return shown
+}
+
 /** Bind the offset to this request, including the selected base when HEAD or a snapshot can change independently. */
 function cursorFor(key: string, offset: number) {
   const bytes = Buffer.alloc(20)
@@ -34,25 +47,12 @@ export function checkTargetCursor(tool: "blast_radius" | "trail", args: PageOpti
   if (args.cursor !== undefined) readCursor(args.cursor, cursorKey(tool, args, v))
 }
 
-/** Count every matching line but materialize only the requested window, even for a very common literal. */
-export function textPage(args: PageOptions & { limit?: number }, header: Fields,
-  collect: (start: number, limit: number) => { total: number; results: unknown[] }): Fields {
-  const key = cursorKey("find:text", args, header.v)
-  const start = args.cursor === undefined ? 0 : readCursor(args.cursor, key)
-  const { total, results } = collect(start, args.limit ?? 20)
-  if (start && start >= total) throw new ToolProblem("The cursor is out of date. Repeat the call without cursor.")
-  const info = { ...header, mode: "text", total }
-  const envelope = { ...info, results: [], remaining: { results: total }, nextCursor: cursorFor(key, 0) }
-  let free = (args.max_bytes ?? DEFAULT_BYTES) - Buffer.byteLength(JSON.stringify(envelope))
-  let count = 0
-  for (const result of results) {
-    free -= Buffer.byteLength(JSON.stringify(result)) + (count ? 1 : 0)
-    if (free < 0 && count) break
-    count++
+export function findCursor(args: PageOptions & { queries?: string[] }, v: unknown) {
+  const key = cursorKey(args.queries ? "find:groups" : "find:text", args, v)
+  return {
+    start: args.cursor === undefined ? 0 : readCursor(args.cursor, key),
+    at: (offset: number) => cursorFor(key, offset),
   }
-  const next = start + count
-  return { ...info, results: results.slice(0, count),
-    ...(next < total && { nextCursor: cursorFor(key, next), remaining: { results: total - next } }) }
 }
 
 /** Measure the empty arrays and the largest footer once, then charge each item its own UTF-8 size. */
@@ -73,12 +73,12 @@ export function page(tool: string, args: PageOptions, header: Fields, lists: Lis
     skip -= skipped
   }
   const max = args.max_bytes ?? DEFAULT_BYTES
-  let free = max - Buffer.byteLength(JSON.stringify({ ...result, remaining, ...(paged && { nextCursor: cursorFor(key, 0) }) }))
+  let free = max - jsonBytes({ ...result, remaining, ...(paged && { nextCursor: cursorFor(key, 0) }) })
   let next = start
   outer: for (const [name, items] of Object.entries(lists)) {
     const chunk = chunks[name]
     for (let i = items.length - remaining[name]; i < items.length; i++) {
-      const cost = Buffer.byteLength(JSON.stringify(items[i])) + (chunk.length ? 1 : 0)
+      const cost = jsonBytes(items[i]) + (chunk.length ? 1 : 0)
       if (cost > free && next > start) break outer
       chunk.push(items[i])
       remaining[name]--

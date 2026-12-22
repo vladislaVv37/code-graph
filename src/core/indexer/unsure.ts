@@ -167,17 +167,22 @@ function implementationsFor(owner: ts.Symbol, name: string, index: DispatchIndex
   const known = methods.get(name)
   if (known) return known
 
-  const matches: GraphNode[] = []
+  // Many subclasses can share the same implementation. Cache each destination only once.
+  const matches = new Set<GraphNode>()
   const seen = new Set<ts.Symbol>([owner])
   const queue = [owner]
   for (let i = 0; i < queue.length; i++) {
     const current = queue[i]
-    for (const node of literals.get(current)?.get(name) ?? []) matches.push(node)
+    for (const node of literals.get(current)?.get(name) ?? []) matches.add(node)
     for (const child of children.get(current) ?? []) {
       if (ts.isClassLike(child)) {
-        for (const m of child.members) {
-          const node = isInstanceMember(m) && propertyNameText(m.name) === name ? table.byDeclaration(m) : undefined
-          if (node) matches.push(node)
+        // A class can implement an interface using an inherited method. The instance
+        // type selects the nearest override, including for a class expression.
+        const symbol = checker.getTypeAtLocation(child).getSymbol()
+        const member = symbol && checker.getDeclaredTypeOfSymbol(symbol).getProperty(name)
+        for (const m of member?.declarations ?? []) {
+          const node = isInstanceMember(m) ? table.byDeclaration(m) : undefined
+          if (node) matches.add(node)
         }
       }
       const symbol = typeSymbolOf(child, checker)
@@ -187,8 +192,9 @@ function implementationsFor(owner: ts.Symbol, name: string, index: DispatchIndex
       }
     }
   }
-  methods.set(name, matches)
-  return matches
+  const result = [...matches]
+  methods.set(name, result)
+  return result
 }
 
 /**
