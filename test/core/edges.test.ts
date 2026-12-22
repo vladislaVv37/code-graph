@@ -65,6 +65,78 @@ export class Svc {
   ])
 })
 
+test.each(["js", "ts"])("awaited imports in .%s keep calls separate from loading the module", ext => {
+  const lib = "lib." + ext, main = "main." + ext
+  const g = indexProject(tree({
+    [lib]: "export function run() {}\nexport function other() {}\nexport function unused() {}\nboot()",
+    [main]: `export async function start() {
+  const { run, other: launch, unused } = await import("./lib.js")
+  run()
+  launch()
+  return run
+}
+export async function again() {
+  const { run: launch } = await import("./lib.js")
+  launch()
+}`,
+  }))
+  expect(g.edges.filter(e => e.from === main + "#start")).toEqual([
+    { from: main + "#start", to: lib + "#<module>", kind: "import", certainty: "sure", lines: [2] },
+    { from: main + "#start", to: lib + "#other", kind: "call", certainty: "sure", lines: [4] },
+    { from: main + "#start", to: lib + "#run", kind: "call", certainty: "sure", lines: [3] },
+    { from: main + "#start", to: lib + "#run", kind: "ref", certainty: "sure", lines: [5] },
+  ])
+  expect(g.edges).toContainEqual({ from: main + "#again", to: lib + "#run", kind: "call", certainty: "sure", lines: [9] })
+  expect(g.stats.unlinkedReferences).toBe(0)
+})
+
+test("an awaited import follows runtime re-exports, including default and literal keys", () => {
+  const g = indexProject(tree({
+    "lib.ts": "export function read() {}\nexport default function save() {}\nexport function erased() {}",
+    "barrel.ts": "export { read as load, default } from './lib.js'\nexport type { erased } from './lib.js'",
+    "main.ts": `export async function start() {
+  const { ["load"]: get, default: put, erased } = (await import("./barrel.js")) as any
+  get()
+  put()
+  erased()
+}`,
+  }))
+  expect(edgeList(g)).toEqual(["main.ts#start -> lib.ts#read call sure", "main.ts#start -> lib.ts#save call sure"])
+})
+
+test("a promise, variable path, computed key, rest or shadowed name cannot stand for a named export", () => {
+  const g = indexProject(tree({
+    "lib.js": "export function run() {}",
+    "main.js": `export function pending() { const { run } = import("./lib.js"); run() }
+export async function dynamic(path) { const { run } = await import(path); run() }
+export async function computed(key) { const { [key]: run } = await import("./lib.js"); run() }
+export async function rest() { const { ...run } = await import("./lib.js"); run() }
+export async function shadow() {
+  const { run } = await import("./lib.js")
+  function inside(run) { run() }
+}`,
+  }))
+  expect(edgeList(g)).toEqual([])
+  expect(g.stats.dynamicCalls).toBe(1)
+})
+
+test("a destructured package function keeps its original name and a missing import stays unresolved", () => {
+  const g = indexProject(tree({
+    "main.ts": `export async function save() {
+  const { writeFile: write } = await import("node:fs/promises")
+  const { run } = await import("./missing.js")
+  await write("out", "ok")
+  run()
+}`,
+  }))
+  expect(g.nodes.find(n => n.id === "main.ts#save")!.externalCalls).toEqual([
+    { module: "node:fs/promises", name: "writeFile", count: 1, lines: [4] },
+  ])
+  expect(g.stats.unresolvedImports).toEqual([{ file: "main.ts", specifier: "./missing.js", line: 3 }])
+  expect(g.stats.unlinkedReferences).toBe(0)
+  expect(edgeList(g)).toEqual([])
+})
+
 test("wrapper bindings: own node and transparent binding", () => {
   const g = indexProject(tree({
     "src/state.js": "export function mapState(s) { return s }\n",

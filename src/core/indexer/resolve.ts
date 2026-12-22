@@ -3,7 +3,8 @@ import type { GraphNode } from "../model.js"
 import { createCommonJs, type ModulePath, type ModuleValue } from "./commonjs.js"
 import { isAliasLikeSpecifier, isMissingImport } from "./imports.js"
 import {
-  importBindingOf, isRequireCall, matchWrapperCall, moduleSymbolOf, skipOuter, wrapperBindingValue, type NodeTable,
+  awaitedImportBinding, importBindingOf, isRequireCall, matchWrapperCall, moduleSymbolOf, skipOuter, wrapperBindingValue,
+  type NodeTable,
 } from "./nodes.js"
 import type { ProgramBundle } from "./program.js"
 
@@ -248,6 +249,16 @@ export function createResolver(bundle: ProgramBundle, table: NodeTable): Resolve
       return
     }
     if (steps < MAX_STEPS) {
+      // The local binding has its own symbol. Look up the original name on the awaited
+      // namespace, as for `lib.run()`. This also respects aliases and erased re-exports.
+      const imported = awaitedImportBinding(d)
+      if (imported) {
+        const member = checker.getPropertyOfType(checker.getTypeAtLocation(imported.source), imported.name)
+        if (member) {
+          follow(member, steps + 1, targets, leaves, seen)
+          return
+        }
+      }
       const shorthand = ts.isShorthandPropertyAssignment(d)
       const forwarded = shorthand ? undefined : forwardedReference(d)
       const next = shorthand ? checker.getShorthandAssignmentValueSymbol(d) : forwarded && symbolOf(forwarded)

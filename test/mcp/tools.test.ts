@@ -45,6 +45,21 @@ test("a session with all six tools changes neither the project nor the applicati
   expect(readdirSync(process.env.CODEGRAPH_HOME!)).toEqual([])
 })
 
+test("an awaited import connects the actual caller to the exported function in both directions", () => {
+  const root = tree({
+    "cli.ts": "async function start() {\n  const { run } = await import('./server.js')\n  await run()\n}\nstart()",
+    "server.ts": "export async function run() {}",
+  })
+  const call = client(root)
+  const from = "cli.ts#start", to = "server.ts#run"
+  expect(call("trail", { from, to, include_unsure: false })).toMatchObject({
+    found: true, certainty: "sure", steps: [{ id: from }, { id: to, via: { kind: "call", line: 3 } }],
+  })
+  expect(call("blast_radius", { target: to }).callers[0]).toMatchObject({ id: from, distance: 1 })
+  writeFileSync(join(root, "cli.ts"), "async function start() { await import('./server.js') }\nstart()")
+  expect(call("trail", { from, to })).toMatchObject({ rebuilt: true, found: false })
+})
+
 test("absolute source lines, complete UTF-8 lines, defaults and resumption", () => {
   const lines = ["", "", "function show() {", ...Array(128).fill("  // 🟢 целая строка"), "}"]
   const call = client(tree({ "a.ts": lines.join("\r\n") }))

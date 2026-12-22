@@ -72,7 +72,21 @@ export interface ImportBinding {
   path: string[]   // names from the module to the binding: ["memo"] for `import { memo }`, [] for default, namespace and plain require
 }
 
-/** The import or `require(…)` a declaration binds (see importBindingOf); undefined for any other declaration. */
+/** A named property of the module namespace in `const { run: start } = await import("./lib")`. */
+export function awaitedImportBinding(d: ts.Declaration) {
+  if (!ts.isBindingElement(d) || d.dotDotDotToken || !ts.isIdentifier(d.name) || !ts.isObjectBindingPattern(d.parent)) return
+  const variable = d.parent.parent
+  if (!ts.isVariableDeclaration(variable) || !variable.initializer) return
+  const source = skipOuter(variable.initializer)
+  if (!ts.isAwaitExpression(source)) return
+  const call = skipOuter(source.expression)
+  if (!ts.isCallExpression(call) || call.expression.kind !== ts.SyntaxKind.ImportKeyword) return
+  const specifier = call.arguments[0]
+  const name = propertyNameText(d.propertyName ?? d.name)
+  if (name && specifier && ts.isStringLiteralLike(specifier)) return { source, specifier, name }
+}
+
+/** Static imports and `require(…)` bindings for CommonJS lookup. An awaited import uses the namespace type. */
 export function importBindingOfDeclaration(d: ts.Declaration): ImportBinding | undefined {
   const specifierOf = (decl: ts.ImportDeclaration | ts.JSDocImportTag) => ts.isStringLiteralLike(decl.moduleSpecifier) ? decl.moduleSpecifier : undefined
   if (ts.isImportSpecifier(d)) return { specifier: specifierOf(d.parent.parent.parent), path: [(d.propertyName ?? d.name).text] }
@@ -103,10 +117,12 @@ export function importBindingOfDeclaration(d: ts.Declaration): ImportBinding | u
 
 /**
  * The import or `require(…)` that binds the identifier (`import { x } from "m"`, `const x = require("m")`,
- * `const { x } = require("m")`, `const x = require("m").a`); undefined for any other name.
+ * `const { x } = require("m")`, `const x = require("m").a`, `const { x } = await import("m")`).
  */
 export function importBindingOf(id: ts.Identifier, checker: ts.TypeChecker): ImportBinding | undefined {
   for (const d of checker.getSymbolAtLocation(id)?.declarations ?? []) {
+    const awaited = awaitedImportBinding(d)
+    if (awaited) return { specifier: awaited.specifier, path: [awaited.name] }
     const binding = importBindingOfDeclaration(d)
     if (binding) return binding
   }
