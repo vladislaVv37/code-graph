@@ -24,6 +24,9 @@ export function decodeText(bytes: Buffer): string {
   return bytes.toString("utf8")
 }
 
+/** Line boundaries used by TypeScript. CRLF is one break. */
+export const sourceLineBreak = /\r\n?|[\n\u2028\u2029]/
+
 /** A path as the views key it: "/" separators, lower-cased where file names are not case-sensitive. */
 export function viewKey(path: string): string {
   const slashed = path.replace(/\\/g, "/")

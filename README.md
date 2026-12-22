@@ -304,23 +304,42 @@ Try the sample project with the prompt “Find `priceOf`, show its callers, then
 | Tool | Example arguments | Result |
 | --- | --- | --- |
 | `overview` | `{}` | File, function, link and entry point counts, gaps in analysis, folders and entry points |
-| `find` | `{"query":"total","limit":10}` | Matching nodes, files and entry points. The maximum limit is 50. |
+| `find` | `{"query":"total","limit":10}` | Matching nodes, files and entry points. Use `mode: "text"` for literal source matches. |
 | `blast_radius` | `{"target":["priceOf","src/cart.js#total"]}` | One combined radius with callers, entry points and tests. A single string works too. |
-| `function` | `{"id":"src/price.js#priceOf","code":true}` | Signature, direct neighbours, external calls and entry points. Source requires `code: true`. |
-| `trail` | `{"from":"GET /items","to":"priceOf"}` | A path between two targets. Omit `to` for steps and effects in static order, with optional `all` and `depth`. |
+| `function` | `{"id":"src/price.js#priceOf","fields":["code","callers"]}` | The requested parts of a node. Pass `file` instead of `id` to read a range across functions. |
+| `trail` | `{"from":"GET /items","to":"priceOf"}` | One path between two targets. Omit `to` for steps and effects in static order, with optional `all` and `depth`. |
 | `changes` | `{"base":"session"}` | Changes, affected counts and findings, with new findings first |
 
-Set `include_unsure` to `false` in `blast_radius` or `trail` to follow only sure links. The same [static analysis limits](#what-it-does-not-see) apply to every client.
+For a cross-file chain, start with `trail` and both endpoints. It prefers a shortest path made of sure links. To check alternative branches, ask `function` for `["calls","code"]` at the decision point. Inspect the link kinds and conditions in the source. Set `include_unsure` to `false` in `blast_radius` or `trail` to follow only sure links. The same [static analysis limits](#what-it-does-not-see) apply to every client.
 
 `changes` follows the [diff](#diff) rules for Git and snapshots. Outside Git with no snapshots it compares against the first graph this process built. Ask explicitly for `session`, a Git revision such as `HEAD~1`, or `snapshot:before`. A revision can also fall back to a snapshot name. When a comparison is unavailable, the tool reports an error and suggests bases. The MCP tools do not load arbitrary graph files.
 
+### Look up a line or read just the code
+
+| Goal | Tool | Arguments |
+| --- | --- | --- |
+| Locate an expression in a folder | `find` | `{"mode":"text","query":"base(item) * 1.2","path":"src"}` |
+| Read lines 1 through 5, including the import | `function` | `{"file":"src/price.js","from_line":1,"to_line":5,"numbered":true}` |
+| Read a function without its links | `function` | `{"id":"src/price.js#priceOf","fields":["code"]}` |
+| Get just its incoming links | `function` | `{"id":"src/price.js#priceOf","fields":["callers"]}` |
+
+Use `find` with `mode: "text"` for constants, variables and expressions. It matches a case-sensitive literal of up to 200 UTF-16 code units on one line, including comments and strings. It returns one result per matching line in file and line order. The first match gives the 1-based column. Long lines show a short excerpt around the match. The optional `path` selects a project-relative file or folder. Both text search and file reads cover only indexed sources.
+
+Without a mode, `find` tries symbols first. When there are no hits and the query fits the text limits, it returns matching locations without source excerpts. Set `mode: "symbol"` to disable this fallback. The default `limit` is 20 and the maximum is 50.
+
+With just an `id`, `function` returns metadata and links. Add `code: true` to include source. To select individual fields, use a non-empty `fields` array of `kind`, `file`, `startLine`, `endLine`, `signature`, `doc`, `summary`, `code`, `callers`, `calls`, `entryPoints` or `externalCalls`. The id, version and any ambiguity or refresh notices stay visible.
+
+With `file`, omit `id` and `fields`. This requests source and returns the file's module id. Both forms use absolute 1-based line numbers. An `id` restricts the range to that declaration. An optional `to_line` includes the named line, up to the end of the node or file. Use `numbered: true` for line numbers in the returned code.
+
 ### Response size and freshness
 
-Each response has one text block of compact JSON. The default budget is 16,000 UTF-8 bytes. For `overview`, `blast_radius`, `trail` and `changes`, set `max_bytes` from 2,000 to 48,000. Pass `nextCursor` back as `cursor` with the same arguments to continue. Counts cover the full result. A page includes at least one item when any remain, even if that item takes it over budget. Start over without the cursor when the project or comparison base changes.
+Each response has one text block of compact JSON. The default budget is 16,000 UTF-8 bytes. All tools accept `max_bytes` from 2,000 to 48,000. For text results, `overview`, `blast_radius`, `trail` and `changes`, pass `nextCursor` back as `cursor` with the same arguments to continue. Counts cover the full result. A page includes at least one item when any remain, even if that item takes it over budget. Start over without the cursor when the project or comparison base changes.
 
-The server returns up to 200 characters per description or signature, five source locations per link and 30 external calls per function. Source comes in whole lines, up to 120 by default. Use `max_lines` to change that count. If `truncated` is true, pass `nextLine` back as `from_line` with `code: true`. A single line too large for the response gives an error. Large lists in `find` and `function` can be shortened to fit.
+The server returns up to 200 characters per description or signature, five source locations per link and 30 external calls per function. Source comes in whole lines, up to 120 by default. Use `max_lines` to change that count. If `truncated` is true, request source again with `nextLine` as `from_line`. A request with `from_line` omits repeated metadata and links by default. Select them explicitly with `fields` if needed. A single line too large for the response gives an error. Large symbol and link lists can be shortened to fit.
 
-The first tool call builds the graph. Before each subsequent query the server checks file metadata, including project settings and lockfiles. Changes trigger a full rebuild. The server retries once if files change during indexing. Repeat a call marked `unsettled`. A failed rebuild returns an error. Other calls wait while indexing runs. A cancelled build can finish and supply the next call.
+Keep the same MCP connection open across tasks. The first tool call builds the graph. Starting a new process builds a new index. Before each subsequent query the server checks file metadata, including project settings and lockfiles. Changes trigger a full rebuild. The server retries once if files change during indexing. Repeat a call marked `unsettled`. A failed rebuild returns an error. Other calls wait while indexing runs. A cancelled build can finish and supply the next call.
+
+For text search the server keeps up to 32 MiB of source text in memory for the current version, measured as UTF-16. It reads additional files from disk and verifies the indexed hash before returning source. The search cache stays out of saved graphs and snapshots.
 
 `v` identifies the indexed version. `rebuilt` marks the first response after a build. After edits, check `sameName` for duplicate declarations, `movedFrom` for a move and `reused` for an ID that now names a different node. The server keeps up to 2,000 departed IDs and 2,000 reuse notices. An ambiguous match asks you to choose again. Metadata checks can miss edits that preserve file metadata, dependency changes inside `node_modules` and changes to configuration outside the project. Restart the MCP process if in doubt.
 
@@ -337,7 +356,7 @@ The first overview took 6.2 and 11.6 seconds respectively. Three Etherpad and se
 
 Activity logging is off by default. Add `--activity` to the MCP server arguments or set `CODEGRAPH_ACTIVITY=1` in its environment. Start `codegraph serve` on the same project with the same ignore masks and data folder. Open **Agent** and select a call to see the recorded nodes, their links in the browser’s graph and the highlighted targets. Each page shows up to 40 nodes. **Follow** switches to the latest call. The browser polls every two seconds while the list is open or Follow is on.
 
-Each call adds one line to `activity/<project>-<path hash>.jsonl` in the [local data folder](#privacy). The log contains queries, target IDs, up to 300 returned node IDs, the index version, timing and size measurements. IDs include paths and names. The log omits response text and source bodies. When it exceeds 1 MiB, the server keeps the last 300 records. Run `codegraph mcp --clear-activity [dir]` to delete the log for one project.
+Each call adds one line to `activity/<project>-<path hash>.jsonl` in the [local data folder](#privacy). The log contains symbol queries, target IDs, up to 300 returned node IDs, the index version, timing and size measurements. IDs include paths and names. The log omits explicit text queries, response text and source bodies. When it exceeds 1 MiB, the server keeps the last 300 records. Run `codegraph mcp --clear-activity [dir]` to delete the log for one project.
 
 ## The screen
 
@@ -444,7 +463,7 @@ Code Graph uses installed type declarations to identify methods on package objec
 ## Privacy
 
 - The browser server listens on 127.0.0.1 only and refuses a request whose `Host` or `Origin` header names anything but `127.0.0.1` or `localhost`.
-- The MCP server uses local pipes. The connected client can send tool results, including source requested with `code: true`, to its model provider. Check that client’s privacy settings. Enable [activity logging](#see-what-the-agent-received) only if you want a local record.
+- The MCP server uses local pipes. The connected client can send results to its model provider. These can include source returned by `find` in text mode or by `function` with `file`, `code: true` or a `code` field. Check that client’s privacy settings. Enable [activity logging](#see-what-the-agent-received) only if you want a local record.
 - The tool makes no network requests, and the page loads nothing from the internet.
 - Indexing leaves the project and its Git index alone. Code Graph uses read-only Git commands and never fetches. It reads earlier function code from Git on demand for the open panel and saves no copy on disk.
 - `index --out` writes the graph to the file you name. A snapshot stores a compressed graph with the project path, file paths, names, line numbers, signatures, first sentences of comments, hashes and links. It omits function bodies. Check these details before sharing either kind of file.

@@ -2,7 +2,7 @@ import ignoreFactory from "ignore"
 import picomatch from "picomatch"
 import { byCode } from "../graph/index.js"
 import type { SkippedFile } from "../model.js"
-import { fileHash } from "../view/disk.js"
+import { decodeText, fileHash, sourceLineBreak } from "../view/disk.js"
 import type { ProjectView } from "../view/types.js"
 import { DEFAULT_TEST_FILES, normalMask, type ProjectConfig } from "./projectConfig.js"
 
@@ -31,9 +31,11 @@ const langOf = (name: string): ScannedFile["lang"] | undefined => {
 const isDeclaration = (name: string) => /\.d\.[cm]?ts$/.test(name)
 
 const countLines = (text: string) => {
+  if (!text) return 0
+  const breaks = new RegExp(sourceLineBreak, "g")
   let n = 0
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++
-  return text !== "" && !text.endsWith("\n") ? n + 1 : n
+  while (breaks.test(text)) n++
+  return sourceLineBreak.test(text.at(-1)!) ? n : n + 1
 }
 
 /** The indexer and the metadata check must walk the same tree, including ignore masks and browser profiles. */
@@ -112,7 +114,7 @@ export function scanProject(view: ProjectView, config: ProjectConfig, extraIgnor
     if (size !== undefined && size > MAX_BYTES) return skipped.push({ path, reason: "too-large" })
     const bytes = size === undefined ? undefined : view.readFile(abs)
     if (bytes === undefined) return skipped.push({ path, reason: "unreadable" })
-    const text = bytes.toString("utf8")
+    const text = decodeText(bytes)
     files.push({ path, abs, lang, text, bytes: bytes.length, hash: fileHash(bytes), lines: countLines(text), isTest: isTest(path) })
   })
   files.sort((a, b) => byCode(a.path, b.path))

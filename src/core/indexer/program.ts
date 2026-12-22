@@ -96,6 +96,19 @@ export function usesCommonJs(file: ts.SourceFile): boolean {
 
 const DECLARATION_TWINS: Record<string, string[]> = { ts: ["js", "jsx"], mts: ["mjs"], cts: ["cjs"] }
 
+/** The compiler and the import pass probe many of the same paths. A new host starts with empty caches. */
+function cacheProbe(probe: (path: string) => boolean) {
+  const seen = new Map<string, boolean>()
+  return (path: string) => {
+    let found = seen.get(path)
+    if (found === undefined) {
+      found = probe(path)
+      seen.set(path, found)
+    }
+    return found
+  }
+}
+
 /**
  * The compiler host of the program.
  *
@@ -114,17 +127,18 @@ function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[], 
   const host = ts.createCompilerHost(options)
   const reads = viewReads(view)
   host.realpath = reads.realpath
-  host.readFile = reads.readFile
-  host.directoryExists = reads.directoryExists
+  // Parse the same text the scan hashed. Libraries, configs and other inputs still go through the view.
+  const scanned = new Map(files.map(f => [viewKey(f.abs), f.text]))
+  host.readFile = fileName => scanned.get(viewKey(fileName)) ?? reads.readFile(fileName)
+  host.directoryExists = cacheProbe(reads.directoryExists)
   // the compiler lists the type packages under `typeRoots` with it. As `ts.sys` does, a link to a folder counts
   // (pnpm links the packages of `node_modules/@types`), and the names are sorted
   host.getDirectories = (path) => (view.readDir(path) ?? [])
     .filter((e) => e.kind === "dir" || (e.kind === "other" && view.dirExists(`${path.replace(/[\\/]+$/, "")}/${e.name}`)))
     .map((e) => e.name)
     .sort()
-  const scanned = new Set(files.map((f) => viewKey(f.abs)))
   const baseExists = reads.fileExists
-  host.fileExists = (fileName) => {
+  host.fileExists = cacheProbe((fileName) => {
     const declaration = /\.d\.([cm]?ts)$/i.exec(fileName)
     if (declaration) {
       const stem = viewKey(fileName.slice(0, declaration.index))
@@ -132,7 +146,7 @@ function createHost(options: ts.CompilerOptions, files: readonly ScannedFile[], 
       if (twins.some((ext) => scanned.has(`${stem}.${ext}`))) return false
     }
     return baseExists(fileName)
-  }
+  })
   const base = host.getSourceFile
   host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
     const given = typeof languageVersionOrOptions === "object" ? languageVersionOrOptions : { languageVersion: languageVersionOrOptions }

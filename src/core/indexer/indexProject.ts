@@ -20,6 +20,7 @@ export type IndexStage = "scan" | "program" | "nodes" | "entrypoints" | "edges"
 export interface IndexOptions {
   ignore?: string[]
   onProgress?: (stage: IndexStage, paths?: readonly string[]) => void   // scanned paths just before loading TypeScript
+  onSource?: (path: string, text: string) => void // scanned sources only, never serialized into the graph
   detectors?: EntryPointDetector[]   // only these run; by default defaultDetectors
   view?: ProjectView                 // what the project is read through; by default the disk under rootDir
 }
@@ -46,7 +47,8 @@ export function indexProject(rootDir: string, options: IndexOptions = {}): Graph
   const bundle = createProgramBundle(view, files)
   // Keep the parts the parser recovered for navigation and mark the file as unreliable for comparisons.
   const syntaxErrors: SyntaxIssue[] = []
-  for (const { path } of files) {
+  for (const { path, text } of files) {
+    options.onSource?.(path, text)
     const sf = bundle.sourceFile(path)
     for (const error of bundle.program.getSyntacticDiagnostics(sf)) {
       const pos = sf.getLineAndCharacterOfPosition(error.start ?? 0)

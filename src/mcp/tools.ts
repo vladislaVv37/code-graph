@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs"
-import { isAbsolute, relative, resolve, sep } from "node:path"
+import { resolve } from "node:path"
 import { analysisWarnings } from "../core/graph/diagnostics.js"
 import type { GraphIndex } from "../core/graph/index.js"
 import { resolveQuery, search } from "../core/graph/search.js"
@@ -11,16 +11,14 @@ import type { Redirect, Reuse } from "./history.js"
 import { LiveIndex, type ProjectOptions, type Version } from "./live.js"
 import { checkTargetCursor, page, type Fields } from "./page.js"
 import { short, ToolProblem } from "./problem.js"
-import { validate, type ToolCall, type ToolName } from "./schema.js"
+import { validate, validLiteral, wantsCode, type ToolCall, type ToolName } from "./schema.js"
+import { projectPath, sourcePath, textSearch } from "./text.js"
 
 export interface ToolOptions extends ProjectOptions { activity?: boolean }
 
 function source(index: GraphIndex, root: string, id: string) {
   const file = index.nodeById.get(id)!.file
-  const rel = relative(realpathSync.native(root), realpathSync.native(resolve(root, file)))
-  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) {
-    throw new ToolProblem("Source is no longer inside the project. Repeat the call.")
-  }
+  sourcePath(realpathSync.native(root), index.fileByPath.get(file)!)
   return readNodeSource(index.graph, root, id)
 }
 
@@ -64,7 +62,7 @@ export class ProjectTools {
       header = headerFor(version)
       if (call.name === "blast_radius" || call.name === "trail") checkTargetCursor(call.name, call.args, version.v)
       const moves: Redirect[] = [], reused: Reuse[] = []
-      answer = this.answer(call, version.index, header, targets, moves, reused)
+      answer = this.answer(call, version, header, targets, moves, reused)
       const shown = call.name === "blast_radius" ? new Set(answer.targets as string[]) : targets
       acknowledge = reused.filter(r => shown.has(r.id)).map(r => r.id)
     } catch (error) {
@@ -85,7 +83,8 @@ export class ProjectTools {
     return { text, isError: !!answer.error, delivered }
   }
 
-  private answer(call: ToolCall, index: GraphIndex, header: Fields, targets: Set<string>, moves: Redirect[], reused: Reuse[]): Fields {
+  private answer(call: ToolCall, version: Version, header: Fields, targets: Set<string>, moves: Redirect[], reused: Reuse[]): Fields {
+    const { index } = version
     const select = (query: string, mode?: "id" | "start") => {
       const { id, move, reuse } = this.live.history.resolve(index, query)
       const result = mode === "id" && !index.nodeById.has(id)
@@ -111,7 +110,14 @@ export class ProjectTools {
     }
     switch (call.name) {
       case "overview": return overview(index, call.args, header)
-      case "find": return find(index, call.args, header)
+      case "find": {
+        const args = call.args
+        if (args.mode === "text" || args.cursor !== undefined) return textSearch(version, this.options.root, args, header)
+        const hits = find(index, args, header)
+        if (args.mode === "symbol" || hits.total || !validLiteral(args.query)) return hits
+        const locations = textSearch(version, this.options.root, args, header)
+        return locations.total ? locations : hits
+      }
       case "blast_radius": {
         const { target } = call.args
         for (const query of new Set(Array.isArray(target) ? target : [target])) select(query)
@@ -121,8 +127,15 @@ export class ProjectTools {
         return radiusAnswer(index, [...targets], call.args, notices())
       }
       case "function": {
-        const [id] = select(call.args.id, "id").targets
-        return functionAnswer(index, id, call.args, notices(), call.args.code ? source(index, this.options.root, id) : undefined)
+        const args = call.args
+        let id: string
+        if (args.file !== undefined) {
+          const file = projectPath(args.file)
+          if (!index.fileByPath.has(file)) throw new ToolProblem("Use an indexed project-relative file path from find.")
+          id = file + "#<module>"
+          targets.add(id)
+        } else id = select(args.id!, "id").targets[0]
+        return functionAnswer(index, id, args, notices(), wantsCode(args) ? source(index, this.options.root, id) : undefined)
       }
       case "trail": {
         const start = select(call.args.from, "start")

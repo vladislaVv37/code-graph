@@ -13,7 +13,7 @@ import { messages } from "../i18n/index.js"
 import { candidate, type Redirect, type Reuse } from "./history.js"
 import { DEFAULT_BYTES, page, type Fields, type Lists } from "./page.js"
 import { short, ToolProblem } from "./problem.js"
-import type { Args } from "./schema.js"
+import type { Args, FunctionField } from "./schema.js"
 
 export const hit = (index: GraphIndex, h: SearchHit) => {
   const n = h.type === "node" && index.nodeById.get(h.id)
@@ -66,7 +66,7 @@ export function find(index: GraphIndex, args: Args<"find">, header: Fields) {
   const hits = search(index, args.query, Infinity)
   const results = hits.slice(0, args.limit ?? 20).map(h => hit(index, h))
   const sameName = namesakes(index, results.filter(h => h.type === "node").map(h => h.id))
-  return page("find", {}, { ...header, total: hits.length }, { results, ...(sameName.length && { sameName }) })
+  return page("find", { max_bytes: args.max_bytes }, { ...header, total: hits.length }, { results, ...(sameName.length && { sameName }) })
 }
 
 function directCaller(index: GraphIndex, n: BlastNode, targets: Set<string>, sureOnly: boolean) {
@@ -111,45 +111,64 @@ export function radiusAnswer(index: GraphIndex, ids: string[], args: Args<"blast
   return { ...result, targets: shown.map(r => r.id), redirects: shown.flatMap(r => r.redirects), reused: shown.flatMap(r => r.reused) }
 }
 
-function codeLines(source: NodeSource, args: Args<"function">, room: number) {
+function codeLines(source: NodeSource, args: Args<"function">, info: Fields, lists: Lists) {
   if (source.stale) throw new ToolProblem("The source changed while it was being read. Call function again.")
   const first = args.from_line ?? source.startLine
   if (first < source.startLine || first > source.endLine) {
-    throw new ToolProblem(`from_line must be between ${source.startLine} and ${source.endLine}.`)
+    throw new ToolProblem(`from_line must be between ${source.startLine} and ${source.endLine}. Use file to read outside a node.`)
   }
+  if (args.to_line !== undefined && args.to_line < first) throw new ToolProblem("to_line must be at least the first source line.")
+  // Reserve continuation fields and, for a mixed reply, space for the first link and list counts.
+  const envelope = { ...info, code: "", fromLine: first, truncated: true, nextLine: source.endLine }
+  let room = (args.max_bytes ?? DEFAULT_BYTES) - Buffer.byteLength(JSON.stringify(envelope))
+  if (Object.keys(lists).length) room -= 640
   const lines = source.code.split("\n")
   const start = first - source.startLine
+  const end = Math.min(source.endLine, args.to_line ?? source.endLine) - source.startLine + 1
   let i = start
-  for (; i < Math.min(lines.length, start + (args.max_lines ?? 120)); i++) {
+  for (; i < Math.min(end, lines.length, start + (args.max_lines ?? 120)); i++) {
+    if (args.numbered) lines[i] = `${source.startLine + i}: ${lines[i]}`
     const bytes = Buffer.byteLength(JSON.stringify(lines[i])) - 2 + (i === start ? 0 : 2)
     if (room < bytes) {
-      if (i === start) throw new ToolProblem(`Source line ${first} is too long to fit in a single response. Request metadata with code set to false.`)
+      if (i === start) throw new ToolProblem(`Source line ${first} is too long to fit. Increase max_bytes or skip the line.`)
       break
     }
     room -= bytes
   }
-  const truncated = i < lines.length
+  const truncated = i < Math.min(end, lines.length)
   return { code: lines.slice(start, i).join("\n"), fromLine: first, truncated, ...(truncated && { nextLine: source.startLine + i }) }
 }
 
 export function functionAnswer(index: GraphIndex, id: string, args: Args<"function">, header: Fields, source?: NodeSource) {
   const n = index.nodeById.get(id)!
+  // A line range is independently readable. It never needs an earlier request to suppress repeated links.
+  const include = (key: FunctionField) =>
+    args.fields ? args.fields.includes(key) : args.file === undefined && args.from_line === undefined
   const direct = (edge: GraphEdge, other: string) => ({
     id: other, kind: edge.kind, certainty: edge.certainty, reason: edge.reason, ...locations(edge.lines),
   })
-  const callers = (index.inEdges.get(id) ?? []).map(e => direct(e, e.from))
-  const calls = (index.outEdges.get(id) ?? []).map(e => direct(e, e.to))
-  const entryPoints = (index.entryPointsByNode.get(id) ?? []).map(entry)
-  const summary = { callers: callers.length, calls: calls.length, externalCalls: n.externalCalls.length,
-    dynamicCalls: n.dynamicCalls, entryPoints: entryPoints.length }
+  const callers = index.inEdges.get(id) ?? []
+  const calls = index.outEdges.get(id) ?? []
+  const entryPoints = index.entryPointsByNode.get(id) ?? []
   const sameName = namesakes(index, [id])
-  const info = { ...header, id, kind: n.kind, file: n.file, startLine: n.startLine, endLine: n.endLine,
-    signature: short(n.signature), ...(n.doc && { doc: short(n.doc) }),
-    ...(sameName.length && { sameNameTotal: sameName.length }), summary }
-  const code = source && codeLines(source, args, DEFAULT_BYTES - Buffer.byteLength(JSON.stringify(info)) - 640)
-  return page("function", {}, { ...info, ...code }, {
-    ...(sameName.length && { sameName: sameName.slice(0, 20) }), entryPoints, callers, calls, externalCalls: n.externalCalls.slice(0, 30).map(external),
-  })
+  const info: Fields = { ...header, id }
+  for (const key of ["kind", "file", "startLine", "endLine"] as const) if (include(key)) info[key] = n[key]
+  if (args.file) info.file = n.file
+  if (include("signature")) info.signature = short(n.signature)
+  if (include("doc") && n.doc) info.doc = short(n.doc)
+  const lists: Lists = {}
+  if (sameName.length) {
+    info.sameNameTotal = sameName.length
+    lists.sameName = sameName.slice(0, 20)
+  }
+  if (include("summary")) info.summary = { callers: callers.length, calls: calls.length, externalCalls: n.externalCalls.length,
+    dynamicCalls: n.dynamicCalls, entryPoints: entryPoints.length }
+  if (include("entryPoints")) lists.entryPoints = entryPoints.map(entry)
+  if (include("callers")) lists.callers = callers.map(e => direct(e, e.from))
+  if (include("calls")) lists.calls = calls.map(e => direct(e, e.to))
+  if (include("externalCalls")) lists.externalCalls = n.externalCalls.slice(0, 30).map(external)
+  const code = source && codeLines(source, args, info, lists)
+  return page("function", args, { ...info, ...code }, lists)
 }
 
 export function trailAnswer(index: GraphIndex, start: TrailStart, end: string[] | undefined, args: Args<"trail">, header: Fields) {

@@ -1,5 +1,7 @@
 import ts from "typescript"
-import { expect, test } from "vitest"
+import { expect, test, vi } from "vitest"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { indexProject } from "../../src/core/indexer/indexProject.js"
 import { createProgramBundle } from "../../src/core/indexer/program.js"
 import { readProjectConfig } from "../../src/core/indexer/projectConfig.js"
@@ -11,6 +13,33 @@ const bundleOf = (files: Record<string, string>) => {
   const view = diskView(tree(files))
   return createProgramBundle(view, scanProject(view, readProjectConfig(view)).files)
 }
+test("the compiler reuses file and folder checks only within a single build", () => {
+  const root = tree({ "a.ts": "export {}" })
+  const view = diskView(root)
+  const files = scanProject(view, readProjectConfig(view)).files
+  const fileExists = vi.fn(view.fileExists), dirExists = vi.fn(view.dirExists)
+  const build = () => createProgramBundle({ ...view, fileExists, dirExists }, files).host
+  const host = build()
+  fileExists.mockClear()
+  dirExists.mockClear()
+  const file = view.root + "/later.ts"
+  for (let i = 0; i < 10; i++) {
+    expect(host.fileExists(file)).toBe(false)
+    expect(host.directoryExists!(view.root)).toBe(true)
+  }
+  expect(fileExists).toHaveBeenCalledTimes(1)
+  expect(dirExists.mock.calls.length).toBeLessThanOrEqual(1)
+  writeFileSync(join(root, "later.ts"), "export {}")
+  expect(build().fileExists(file)).toBe(true)
+})
+test("a scanned source is parsed without opening the same file twice", () => {
+  const view = diskView(tree({ "app.ts": "export const answer = 42" }))
+  const files = scanProject(view, readProjectConfig(view)).files
+  const readFile = vi.fn(view.readFile)
+  const program = createProgramBundle({ ...view, readFile }, files)
+  expect(program.sourceFile("app.ts").text).toBe(files[0].text)
+  expect(readFile.mock.calls.some(([path]) => path.endsWith("/app.ts"))).toBe(false)
+})
 test("defaults without a config", () => {
   const o = bundleOf({ "a.js": "export const a = 1\n" }).program.getCompilerOptions()
   expect(o).toMatchObject({ allowJs: true, noEmit: true, skipLibCheck: true,

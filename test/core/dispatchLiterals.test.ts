@@ -5,6 +5,38 @@ import { indexProject } from "../../src/core/indexer/indexProject.js"
 import { edgeList } from "./helpers/graph.js"
 import { tree } from "./helpers/tree.js"
 
+test("repeated calls share implementation lookups without merging methods or receiver types", () => {
+  const root = tree({ "task.ts": [
+    "interface Task { run(): void; stop(): void }",
+    "interface Local extends Task { here: boolean }",
+    "class Here implements Local { here = true; run() {} stop() {} }",
+    "class Away implements Task { run() {} stop() {} }",
+    "export function all(t: Task) { t.run() }",
+    "export function local(t: Local) {",
+    ...Array(30).fill("  t.run()"),
+    "  t.stop()",
+    "}",
+  ].join("\n") })
+  let lookups = 0
+  const graph = indexProject(root, { detectors: [{ name: "measure", detect({ table }) {
+    const lookup = table.byDeclaration
+    table.byDeclaration = decl => {
+      const node = lookup(decl)
+      if (node?.name === "Here.run") lookups++
+      return node
+    }
+    return []
+  } }] })
+  expect(edgeList(graph)).toEqual([
+    "task.ts#all -> task.ts#Away.run call unsure dispatch",
+    "task.ts#all -> task.ts#Here.run call unsure dispatch",
+    "task.ts#local -> task.ts#Here.run call unsure dispatch",
+    "task.ts#local -> task.ts#Here.stop call unsure dispatch",
+  ])
+  expect(graph.edges[2].lines).toEqual(Array.from({ length: 30 }, (_, i) => i + 7))
+  expect(lookups).toBeLessThanOrEqual(2)
+})
+
 test("a call through an interface reaches a typed object in another file", () => {
   const g = indexProject(tree({
     "repo.ts": "export interface Repo { save(): void }\n",

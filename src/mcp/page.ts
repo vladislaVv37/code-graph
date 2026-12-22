@@ -34,6 +34,27 @@ export function checkTargetCursor(tool: "blast_radius" | "trail", args: PageOpti
   if (args.cursor !== undefined) readCursor(args.cursor, cursorKey(tool, args, v))
 }
 
+/** Count every matching line but materialize only the requested window, even for a very common literal. */
+export function textPage(args: PageOptions & { limit?: number }, header: Fields,
+  collect: (start: number, limit: number) => { total: number; results: unknown[] }): Fields {
+  const key = cursorKey("find:text", args, header.v)
+  const start = args.cursor === undefined ? 0 : readCursor(args.cursor, key)
+  const { total, results } = collect(start, args.limit ?? 20)
+  if (start && start >= total) throw new ToolProblem("The cursor is out of date. Repeat the call without cursor.")
+  const info = { ...header, mode: "text", total }
+  const envelope = { ...info, results: [], remaining: { results: total }, nextCursor: cursorFor(key, 0) }
+  let free = (args.max_bytes ?? DEFAULT_BYTES) - Buffer.byteLength(JSON.stringify(envelope))
+  let count = 0
+  for (const result of results) {
+    free -= Buffer.byteLength(JSON.stringify(result)) + (count ? 1 : 0)
+    if (free < 0 && count) break
+    count++
+  }
+  const next = start + count
+  return { ...info, results: results.slice(0, count),
+    ...(next < total && { nextCursor: cursorFor(key, next), remaining: { results: total - next } }) }
+}
+
 /** Measure the empty arrays and the largest footer once, then charge each item its own UTF-8 size. */
 export function page(tool: string, args: PageOptions, header: Fields, lists: Lists, base?: string): Fields {
   const { cursor } = args

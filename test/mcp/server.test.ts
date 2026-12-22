@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { setImmediate } from "node:timers/promises"
@@ -54,10 +55,16 @@ test("discover and list do not index, only tools are advertised, unknown argumen
   expect(result.capabilities).toEqual({ tools: {} })
   expect(result.instructions.length).toBeLessThanOrEqual(500)
   expect(result.instructions).toMatch(/blast_radius.*src\/file.ts#name.*changes/)
+  expect(result.instructions).toContain("trail(from, to)")
   const list = (await c.ask(2, "tools/list")).result
   expect(list.resultType).toBe("complete")
   expect(list.nextCursor).toBeUndefined()
   expect(list.tools.map((t: any) => t.name)).toEqual(["overview", "find", "blast_radius", "function", "trail", "changes"])
+  const byName = (name: string) => list.tools.find((t: any) => t.name === name)
+  expect(byName("function").inputSchema.properties.fields.items.enum).toContain("code")
+  expect(byName("function").inputSchema.properties.file.description).toMatch(/relative/)
+  expect(byName("find").inputSchema.properties.mode.enum).toEqual(["symbol", "text"])
+  expect(byName("trail").description).toMatch(/cross-file.*one shortest sure path.*branches/)
   for (const t of list.tools) {
     expect(t.annotations.readOnlyHint).toBe(true)
     expect(t.inputSchema.additionalProperties).toBe(false)
@@ -125,6 +132,51 @@ test("three back-to-back tool calls keep their own ids and share one build", asy
   expect(text((await c.reply(60)).result).targets).toEqual(["main.ts#show"])
   expect(c.logs.filter(s => s.startsWith("Indexing"))).toHaveLength(1)
   expect(c.replies).toHaveLength(3)
+})
+
+test("sequential source, path and impact investigations share one index until a real edit", async () => {
+  const root = tree({
+    "lib.ts": "export const RATE = 3\nexport function fee() { return RATE }",
+    "main.ts": "import { fee } from './lib'\nfunction run() { return fee() }\nrun()",
+  })
+  const c = connection(root)
+  let seq = 0
+  const query = async (name: string, args = {}) => {
+    const { result } = await c.ask(++seq, "tools/call", tool(name, args))
+    expect(result.isError).toBeUndefined()
+    return text(result)
+  }
+  const builds = () => c.logs.filter(line => line.startsWith("Indexing")).length
+  const start = await query("overview")
+  const id = "lib.ts#fee"
+  const path = { from: "main.ts#run", to: id, include_unsure: false }
+  const literal = { mode: "text", query: "RATE = " }
+  const hits = await query("find", literal)
+  const { file, line } = hits.results[0]
+  const read = await query("function", { file, from_line: line, to_line: line, numbered: true })
+  expect(read.code).toBe("1: export const RATE = 3")
+  const trail = await query("trail", path)
+  expect(trail.steps[1]).toMatchObject({ id, via: { line: 2 } })
+  const link = await query("function", { id, fields: ["callers"] })
+  expect(link.callers[0].id).toBe(path.from)
+  const radius = await query("blast_radius", { target: id })
+  expect(radius.summary.entryPoints).toBe(1)
+  const empty = await query("changes", { base: "session" })
+  expect(empty.nodes).toEqual([])
+  for (const response of [hits, read, trail, link, radius, empty]) {
+    expect(response.v).toBe(start.v)
+    expect(response.rebuilt).toBeUndefined()
+  }
+  expect(builds()).toBe(1)
+  writeFileSync(join(root, "lib.ts"), "export const RATE = 12\nexport function fee() { return RATE * 2 }")
+  const edited = await query("find", literal)
+  expect(edited.rebuilt).toBe(true)
+  expect(edited.v).not.toBe(start.v)
+  expect(edited.results[0].text).toBe("export const RATE = 12")
+  const changes = await query("changes", { base: "session" })
+  expect(changes.nodes).toContainEqual(expect.objectContaining({ id, status: "changed" }))
+  expect(changes.v).toBe(edited.v)
+  expect(builds()).toBe(2)
 })
 
 test("a cancelled first request leaves a usable index and a pending rebuild notice", async () => {

@@ -3,7 +3,7 @@ import type { ActivityEntry } from "../../../src/core/model.js"
 
 export function argumentOf({ args }: ActivityEntry): string {
   if (args.from && args.to) return `${args.from} → ${args.to}`
-  const arg = args.target ?? args.id ?? args.query ?? args.from ?? args.base ?? ""
+  const arg = args.target ?? args.id ?? args.query ?? args.file ?? args.path ?? args.from ?? args.base ?? args.mode ?? ""
   return Array.isArray(arg) ? arg.join(", ") : String(arg)
 }
 

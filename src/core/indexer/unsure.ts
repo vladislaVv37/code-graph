@@ -83,6 +83,7 @@ type HeritageDeclaration = ts.ClassLikeDeclaration | ts.InterfaceDeclaration
 interface DispatchIndex {
   children: Map<ts.Symbol, HeritageDeclaration[]>     // base type → classes and interfaces naming it in extends or implements
   literals: Map<ts.Symbol, Map<string, GraphNode[]>>  // contextual type → member name → object methods
+  implementations: Map<ts.Symbol, Map<string, GraphNode[]>> // receiver type → member name → all implementations
 }
 
 const dispatchIndexes = new WeakMap<ProgramBundle, DispatchIndex>()
@@ -148,7 +149,7 @@ function dispatchIndex(bundle: ProgramBundle, table: NodeTable): DispatchIndex {
     ts.forEachChild(n, visit)
   }
   for (const sf of projectSourceFiles(table, bundle)) ts.forEachChild(sf, visit)
-  index = { children, literals }
+  index = { children, literals, implementations: new Map() }
   dispatchIndexes.set(bundle, index)
   return index
 }
@@ -156,6 +157,39 @@ function dispatchIndex(bundle: ProgramBundle, table: NodeTable): DispatchIndex {
 const isInstanceMember = (m: ts.Node): m is ts.MethodDeclaration | ts.PropertyDeclaration | ts.MethodSignature | ts.PropertySignature =>
   (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m) || ts.isMethodSignature(m) || ts.isPropertySignature(m))
   && !isStaticMember(m)
+
+/** The receiver has already been narrowed. Sibling interfaces can inherit the same declaration. */
+function implementationsFor(owner: ts.Symbol, name: string, index: DispatchIndex, checker: ts.TypeChecker, table: NodeTable) {
+  const { children, literals, implementations } = index
+  if (!children.has(owner)) return literals.get(owner)?.get(name) ?? []
+  let methods = implementations.get(owner)
+  if (!methods) implementations.set(owner, methods = new Map())
+  const known = methods.get(name)
+  if (known) return known
+
+  const matches: GraphNode[] = []
+  const seen = new Set<ts.Symbol>([owner])
+  const queue = [owner]
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i]
+    for (const node of literals.get(current)?.get(name) ?? []) matches.push(node)
+    for (const child of children.get(current) ?? []) {
+      if (ts.isClassLike(child)) {
+        for (const m of child.members) {
+          const node = isInstanceMember(m) && propertyNameText(m.name) === name ? table.byDeclaration(m) : undefined
+          if (node) matches.push(node)
+        }
+      }
+      const symbol = typeSymbolOf(child, checker)
+      if (symbol && !seen.has(symbol)) {
+        seen.add(symbol)
+        queue.push(symbol)
+      }
+    }
+  }
+  methods.set(name, matches)
+  return matches
+}
 
 /**
  * Possible implementations of a member (unsure `dispatch` links), ordered by id. Follow object literals typed
@@ -172,7 +206,7 @@ export function dispatchTargets(declarations: ts.Declaration[], bundle: ProgramB
     const name = propertyNameText(d.name)
     let owner = typeSymbolOf(d.parent, checker)
     if (name === undefined || !owner) continue
-    const { children, literals } = dispatchIndex(bundle, table)
+    const index = dispatchIndex(bundle, table)
     // An inherited signature belongs to the base, but a call on a derived interface only reaches its own branch.
     if (!ts.isClassLike(d.parent) && callee && (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))) {
       const receiver = checker.getTypeAtLocation(callee.expression).getNonNullableType()
@@ -180,25 +214,7 @@ export function dispatchTargets(declarations: ts.Declaration[], bundle: ProgramB
       if (symbol && symbol !== owner && (symbol.flags & ts.SymbolFlags.Interface)
         && receiver.getProperty(name)?.declarations?.includes(d)) owner = symbol
     }
-    const seen = new Set<ts.Symbol>([owner])
-    const queue = [owner]
-    while (queue.length > 0) {
-      const current = queue.shift()!
-      for (const node of literals.get(current)?.get(name) ?? []) out.add(node)
-      for (const child of children.get(current) ?? []) {
-        if (ts.isClassLike(child)) {
-          for (const m of child.members) {
-            const node = isInstanceMember(m) && propertyNameText(m.name) === name ? table.byDeclaration(m) : undefined
-            if (node) out.add(node)
-          }
-        }
-        const symbol = typeSymbolOf(child, checker)
-        if (symbol && !seen.has(symbol)) {
-          seen.add(symbol)
-          queue.push(symbol)
-        }
-      }
-    }
+    for (const node of implementationsFor(owner, name, index, checker, table)) out.add(node)
   }
   return [...out].sort(byId)
 }

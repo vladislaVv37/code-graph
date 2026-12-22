@@ -1,5 +1,5 @@
 import type { Graph, NodeSource } from "./model.js"
-import { diskView, fileHash } from "./view/disk.js"
+import { decodeText, diskView, fileHash, sourceLineBreak } from "./view/disk.js"
 import type { ProjectView } from "./view/types.js"
 
 /**
@@ -16,7 +16,7 @@ export function readNodeSource(graph: Graph, rootDir: string, nodeId: string, vi
   const bytes = files.readFile(`${files.root}/${file}`)
   if (!bytes) return { id: node.id, file, startLine, endLine, code: "", stale: true }
   const stale = fileHash(bytes) !== info?.hash
-  const lines = bytes.toString("utf8").split(/\r?\n/)
+  const lines = decodeText(bytes).split(sourceLineBreak)
   const code = lines.slice(startLine - 1, endLine).join("\n")
   return { id: node.id, file, startLine, endLine, code, stale }
 }

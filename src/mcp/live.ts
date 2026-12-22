@@ -6,6 +6,7 @@ import { IdHistory } from "./history.js"
 
 export interface Version {
   index: GraphIndex
+  sources: ReadonlyMap<string, string>
   v: string
   unsettled?: true
   rebuilt?: true
@@ -37,7 +38,15 @@ export class LiveIndex {
     if (last && !last.unsettled && before === last.v) return last
     for (let attempt = 1; ; attempt++) {
       log?.("Indexing the project…")
-      const graph = this.build(root, { ignore })
+      // Retain at most 32 MiB of UTF-16 text in the current version. The session comparison keeps only the graph.
+      let room = 32 * 1024 * 1024
+      const sources = new Map<string, string>()
+      const graph = this.build(root, { ignore, onSource(path, text) {
+        const bytes = text.length * 2
+        if (bytes > room) return
+        room -= bytes
+        sources.set(path, text)
+      } })
       log?.(`Indexed ${graph.files.length} files in ${graph.stats.durationMs} ms.`)
       const after = this.fingerprint()
       if (before !== after && attempt === 1) {
@@ -50,7 +59,7 @@ export class LiveIndex {
       const v = unsettled ? `unsettled-${graph.generatedAt}` : after
       if (last) this.history.update(last.index, index)
       this.first ??= { graph, startedAt: graph.generatedAt }
-      return this.published = { index, v, rebuilt: true, ...(unsettled && { unsettled: true }) }
+      return this.published = { index, sources, v, rebuilt: true, ...(unsettled && { unsettled: true }) }
     }
   }
 

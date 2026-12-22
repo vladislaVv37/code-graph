@@ -336,13 +336,32 @@ async function mcp() {
     try {
       await client.connect(pipe)
       if ((await client.listTools()).tools.length !== 6) throw new Error("expected six tools")
-      const result = await client.callTool({ name: "find", arguments: { query: "priceOf" } })
-      if (JSON.parse(result.content[0].text).results[0]?.id !== "src/price.js#priceOf") throw new Error("wrong search result")
+      let version
+      async function ask(name, args) {
+        const result = await client.callTool({ name, arguments: args })
+        const reply = JSON.parse(result.content[0].text)
+        if (result.isError) throw new Error(reply.error)
+        if (!reply.v || (version ? reply.v !== version || reply.rebuilt : !reply.rebuilt)) throw new Error("expected one shared index")
+        version = reply.v
+        return reply
+      }
+      const id = (await ask("find", { query: "priceOf" })).results[0]?.id
+      if (id !== "src/price.js#priceOf") throw new Error("wrong search result")
+      const path = await ask("trail", { from: "GET /items", to: id })
+      if (path.certainty !== "sure" || path.steps.at(-1)?.id !== id) throw new Error("wrong path to priceOf")
+      const fn = await ask("function", { id, fields: ["code"] })
+      if (!fn.code.includes("round(base(item)") || fn.calls || fn.callers) throw new Error("expected code alone")
+      const hit = (await ask("find", { mode: "text", query: "base(item) * 1.2" })).results[0]
+      if (hit?.file !== "src/price.js" || hit.line !== 4) throw new Error("wrong literal search result")
+      const range = await ask("function", { file: hit.file, from_line: hit.line, to_line: hit.line })
+      if (range.code !== hit.text) throw new Error("source and literal search disagree")
+      if ((await ask("blast_radius", { target: id })).summary.entryPoints !== 3) throw new Error("wrong blast radius")
+      if ((await ask("changes", { base: "session" })).nodes.length) throw new Error("unexpected changes")
     } finally { await client.close() }
     const files = readdirSync(dir)
     if (files.length !== 1) throw new Error("expected a single log")
     const records = readFileSync(join(dir, files[0]), "utf8").trim().split("\n").map(s => JSON.parse(s))
-    if (records.length !== (modern ? 1 : 2) || records.at(-1).tool !== "find") throw new Error("missing activity")
+    if (records.length !== (modern ? 7 : 14) || records.at(-1).tool !== "changes") throw new Error("missing activity")
   }
   const clear = run(shim(), ["mcp", "--clear-activity"], { cwd: state.app, env, timeout: 30_000 })
   if (clear.code || readdirSync(dir).length) throw new Error("could not clear activity")

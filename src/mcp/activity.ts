@@ -45,7 +45,9 @@ const references = new Set(["id", "targets", "node", "from", "to", "before", "pr
 export function footprint(index: GraphIndex | undefined, answer: Fields) {
   const ids = new Set<string>(), files = new Set<string>()
   const visit = (key: string, value: unknown, parent?: Fields) => {
-    if (typeof value === "string" && references.has(key)) {
+    if (key === "file" && parent?.type === "text" && typeof value === "string" && index?.fileByPath.has(value)) {
+      files.add(value)
+    } else if (typeof value === "string" && references.has(key)) {
       const node = index?.nodeById.get(value)
       if (node) { ids.add(node.id); files.add(node.file) }
       // A changes page can refer to an earlier node, even if the file is gone.
@@ -68,9 +70,12 @@ export function footprint(index: GraphIndex | undefined, answer: Fields) {
 export function activityEntry(tool: string, args: Fields, targets: string[], index: GraphIndex | undefined,
   answer: Fields, bytes: number, ms: number): ActivityEntry {
   const now = new Date()
+  // A literal query can itself contain a piece of source code.
+  const text = tool === "find" && (args.mode === "text" || answer.mode === "text")
+  const recorded = text ? { ...args, query: undefined, mode: "text" } : args
   return {
     id: `${now.getTime()}-${process.pid}-${sequence++}`, at: now.toISOString(),
-    tool, args: argsForLog(args), targets: targets.slice(0, MAX_IDS), v: String(answer.v ?? ""),
+    tool, args: argsForLog(recorded), targets: targets.slice(0, MAX_IDS), v: String(answer.v ?? ""),
     ...footprint(index, answer), bytes, ms, ...(answer.error ? { error: true as const } : {}),
   }
 }
