@@ -1,7 +1,7 @@
 {
   "name": "codegraph",
   "version": "0.1.0",
-  "description": "A local tool that builds a function-level call graph of a JavaScript or TypeScript project and shows, for a function you pick, what leads to it and what it uses.",
+  "description": "Explore JavaScript and TypeScript call graphs locally. Trace call paths, compare revisions, and see what a change could affect. Includes a CLI, web UI, and MCP server.",
   "private": true,
   "license": "MIT",
   "repository": {
